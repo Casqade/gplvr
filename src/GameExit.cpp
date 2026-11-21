@@ -52,6 +52,30 @@ constexpr size_t kWeekendReady[] = {0x1A1B, 0x1A20, 0x212B};
 constexpr size_t kWeekendSaveSetting = 0x2C24;
 constexpr uintptr_t kRetailGameModeSelected = 0x00553EA0;
 constexpr uintptr_t kRetailServerFlag = 0x005F2464;
+
+// THE WEEKEND'S UPDATE: slot 0x18 of its vtable, gpl_garageScreenUpdate, run once a fg frame
+// after gpl_fgWaitForTickAndSnapshot has filled the screen's snapshot slots. It is where a best
+// lap becomes a record: with the lap snapshot (dword_553F0C) present it calls sub_4244B0 ->
+// gpl_statsRecordBestLap for ONE session slot, dword_5F2468, then steps that slot (+1 mod 4).
+// The snapshot asks for the slot's data (the table at 0x553EA8 passes &dword_5F2468), so each
+// session is offered to the recorder every fourth update, and player.ini later writes only what
+// was recorded. The exit therefore waits on the weekend screen until updates have run for all
+// four slots, the session just driven among them, before it presses Exit. It counts slots, read
+// before each update, and not calls: with extra frames on (FlatFrames.cpp) the update runs
+// several times a tick with the slot held, so four calls can be one or two slots. Checked: the
+// vtable slot, and the tail that steps the slot and sets ready byte +0x1A1B on the wrap.
+//     mov eax, [5F2468h]; inc eax; cdq; xor eax, edx; sub eax, edx; and eax, 3; xor eax, edx;
+//     sub eax, edx; mov [5F2468h], eax; jnz +7; mov byte [ebp+1A1Bh], 1; pop x4; add esp, 50h; retn
+constexpr uintptr_t kWeekendUpdate = 0x0043D8E0;
+constexpr size_t    kWeekendUpdateSlot = 0x18 / 4;
+constexpr uintptr_t kWeekendUpdateTail = 0x0043DF3C;
+constexpr uintptr_t kRetailSessionSlot = 0x005F2468;
+constexpr int       kSessionSlots = 4;
+constexpr unsigned  kAllSessionSlots = (1u << kSessionSlots) - 1;
+constexpr unsigned char kWeekendUpdateTailBytes[] = {
+    0xA1, 0x68, 0x24, 0x5F, 0x00, 0x40, 0x99, 0x33, 0xC2, 0x2B, 0xC2, 0x83, 0xE0, 0x03,
+    0x33, 0xC2, 0x2B, 0xC2, 0xA3, 0x68, 0x24, 0x5F, 0x00, 0x75, 0x07, 0xC6, 0x85, 0x1B,
+    0x1A, 0x00, 0x00, 0x01, 0x5F, 0x5E, 0x5D, 0x5B, 0x83, 0xC4, 0x50, 0xC3};
 constexpr unsigned char kWeekendExitBytes[] = {
     0x53, 0x56, 0x57, 0x8B, 0xF1, 0xE8, 0xF6, 0x3D, 0xFE, 0xFF, 0x8A, 0x86, 0x28, 0x2C, 0x00,
     0x00, 0x84, 0xC0, 0x75, 0x07, 0xC6, 0x86, 0x29, 0x2C, 0x00, 0x00, 0x00, 0x8B, 0xBE, 0x24,
@@ -196,6 +220,7 @@ constexpr unsigned char kLeaveStateBytes[] = {0x8B, 0x41, 0x08, 0xC7, 0x05, 0x1C
 constexpr uintptr_t kRetailStateChanged = 0x0094D71C;
 
 using ScreenFn = void(__thiscall*)(void* screen);
+using ScreenUpdateFn = int(__thiscall*)(void* screen);
 
 // Two close events this close together end the process at once.
 constexpr DWORD kForceWindowMs = 1000;
@@ -204,11 +229,13 @@ struct State {
     bool      quitChecked = false;     // the main menu's Exit matches and its object is placed
     bool      dialogsChecked = false;  // the four dialog entries and the string loader match
     bool      weekendChecked = false;  // the weekend's Exit, its posts and the dialogs match
+    bool      updateChecked = false;   // the weekend's update slot and its slot-stepping tail match
     bool      buttonChecked[kButtonCount] = {};
     uintptr_t foregroundState = 0;
     uintptr_t mainMenu = 0;
     uintptr_t leaveWeekendMsg = 0;
     uintptr_t disconnectMsg = 0;
+    uintptr_t sessionSlot = 0;  // dword_5F2468 in this image
 
     volatile LONG requests = 0;
     DWORD     lastRequestAt = 0;
@@ -224,6 +251,11 @@ struct State {
     // 8624). Cleared when the weekend's own Exit has taken it down.
     bool      weekendLoaded = false;
     bool      saidWaiting = false;
+    // The weekend's update slot points at countedWeekendUpdate while the exit waits on the
+    // weekend screen, and `slotsUpdated` has a bit for each session slot an update ran for
+    // since. fg thread only.
+    bool      countingUpdates = false;
+    unsigned  slotsUpdated = 0;
     int       answered = 0;
 };
 
@@ -340,6 +372,43 @@ bool divert(EntryPatch& patch) {
 
 void restore(const EntryPatch& patch) { writeCode(patch.site, patch.saved, sizeof(patch.saved)); }
 
+// -- the weekend's updates, counted ------------------------------------------------------------
+
+int __fastcall countedWeekendUpdate(void* screen, void* /*edx*/) {
+    State& s = g_state;
+    int    slot = *reinterpret_cast<const volatile int*>(s.sessionSlot);
+    int    result = reinterpret_cast<ScreenUpdateFn>(kWeekendUpdate)(screen);
+    if (slot >= 0 && slot < kSessionSlots) s.slotsUpdated |= 1u << slot;
+    return result;
+}
+
+bool setWeekendUpdateSlot(uintptr_t target) {
+    auto slot = reinterpret_cast<uintptr_t>(reinterpret_cast<const uint32_t*>(kWeekendVtable) +
+                                            kWeekendUpdateSlot);
+    auto value = static_cast<uint32_t>(target);
+    return writeCode(slot, reinterpret_cast<const unsigned char*>(&value), sizeof(value));
+}
+
+// False, after a log line, when the slot could not be written.
+bool startCountingUpdates() {
+    State& s = g_state;
+    if (!setWeekendUpdateSlot(reinterpret_cast<uintptr_t>(&countedWeekendUpdate))) {
+        logf("exit: the weekend's update slot could not be written (error %lu)", GetLastError());
+        return false;
+    }
+    s.slotsUpdated = 0;
+    s.countingUpdates = true;
+    return true;
+}
+
+void stopCountingUpdates() {
+    State& s = g_state;
+    if (!s.countingUpdates) return;
+    s.countingUpdates = false;
+    if (!setWeekendUpdateSlot(kWeekendUpdate))
+        logf("exit: the weekend's update slot could not be put back (error %lu)", GetLastError());
+}
+
 // Null when the weekend's Exit would act now; otherwise what makes it return doing nothing, as
 // a press of the button would.
 const char* weekendRefusal(const void* weekend) {
@@ -401,6 +470,8 @@ bool runWeekendExit(void* weekend) {
 void cancel(const char* why) {
     State& s = g_state;
     logf("exit: not exiting -- %s", why);
+    stopCountingUpdates();
+    s.slotsUpdated = 0;
     InterlockedExchange(&s.requests, 0);
     s.started = false;
     s.leftCar = false;
@@ -475,6 +546,11 @@ void step() {
     uint32_t vtable = screen ? *reinterpret_cast<const uint32_t*>(screen) : 0;
 
     bool replay = gplReplayScreenShown();
+    // The count belongs to one visit of the weekend screen.
+    if (replay || vtable != kWeekendVtable) {
+        stopCountingUpdates();
+        s.slotsUpdated = 0;
+    }
     if (!s.started) {
         s.started = true;
         logf("exit: starting on %s (vtable %08X)", replay ? "the replay screen" : screenName(vtable),
@@ -521,6 +597,22 @@ void step() {
                     cancel("the weekend's Exit did not check out at install (see above)");
                     return;
                 }
+                // GPL records the best laps from this screen's updates, one session slot each:
+                // a full cycle of them runs before the Exit, so the session just driven is
+                // recorded and goes into player.ini.
+                if (s.updateChecked && s.slotsUpdated != kAllSessionSlots) {
+                    if (!s.countingUpdates) {
+                        if (!startCountingUpdates()) {
+                            cancel("the weekend's update slot could not be written");
+                            return;
+                        }
+                        logf("exit: on the weekend screen -- waiting for its updates to run for "
+                             "all %d session slots, so GPL records the best laps before its Exit",
+                             kSessionSlots);
+                    }
+                    return;
+                }
+                stopCountingUpdates();
                 // As a player would: the button does nothing until the screen is ready, so it
                 // is pressed once it is.
                 if (const char* why = weekendRefusal(screen)) {
@@ -661,6 +753,20 @@ void gameExitInstall() {
         logf("exit: the weekend's vtable %08X holds %08X at +0x50, not GPL's", kWeekendVtable,
              weekendTable[kWeekendExitSlot]);
     s.weekendChecked = s.quitChecked && weekendOk && dialogsOk && postsOk && weekendSlotOk;
+
+    const Operand slotGlobal[] = {{kRetailSessionSlot, 2}};
+    bool updateSlotOk = weekendTable[kWeekendUpdateSlot] == kWeekendUpdate;
+    if (!updateSlotOk)
+        logf("exit: the weekend's vtable %08X holds %08X at +0x18, not GPL's %08X",
+             kWeekendVtable, weekendTable[kWeekendUpdateSlot], kWeekendUpdate);
+    bool updateTailOk = codeMatches("the weekend's update (gpl_garageScreenUpdate)",
+                                    kWeekendUpdateTail, kWeekendUpdateTailBytes,
+                                    sizeof(kWeekendUpdateTailBytes), slotGlobal, 1);
+    s.sessionSlot = rebase(kRetailSessionSlot);
+    s.updateChecked = s.sessionSlot && updateSlotOk && updateTailOk;
+    if (s.weekendChecked && !s.updateChecked)
+        logf("exit: the weekend's update REFUSED -- its Exit is pressed without waiting for GPL "
+             "to record the session's best laps, which can then be missing from player.ini");
 
     logf("exit: %s; the weekend's Exit %s -- Alt+F4 and the window's Close %s; twice within a "
          "second ends the process",

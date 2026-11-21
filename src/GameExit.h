@@ -24,7 +24,11 @@
 //      dialogs answered -- car setup's red (its unapplied changes discarded, "Discard all
 //      changes made to the car's setup?" Yes), the other two's green (Settings stores and saves
 //      the options). A button that keeps the screen up drops the request.
-//   2. The weekend screen: its own Exit button (sub_43EFF0), pressed once the screen is ready
+//   2. The weekend screen: first its updates (gpl_garageScreenUpdate) run for all four session
+//      slots, counted through its vtable slot. GPL records best laps there, one session slot per
+//      update, and player.ini gets only what was recorded, so the session just driven is
+//      recorded before the exit goes on. Then its own Exit button (sub_43EFF0), pressed once the
+//      screen is ready
 //      (the button does nothing until then), with GPL's dialogs answered for the
 //      player: Yes to "Abandon the Race?", "End Training?" and "Disconnect from the server?",
 //      Yes to saving the practice results where the weekend asks, Yes to going on when the
@@ -52,8 +56,8 @@
 namespace gplvr {
 
 // Checks the GPL code and globals the exit calls. From DllMain, after dataRebaseResolve and
-// quickMenuInstall. Patches nothing; the weekend's dialog entries are diverted only while the
-// exit runs that screen's Exit, on the fg thread.
+// quickMenuInstall. Patches nothing; on the fg thread, while an exit runs, the weekend's update
+// slot is diverted for the wait on that screen and the dialog entries for each button press.
 void gameExitInstall();
 
 // Any thread. `why` is a static string for the log.
