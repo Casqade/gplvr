@@ -71,6 +71,7 @@ jobs:
             'config\gplvr.ini',
             'config\gplvr_pribluda.ini',
             'config\gplvr_mirrors.ini',
+            'config\gplvr_camera.ini',
             'README.md'
         )
         $missing = @($files | Where-Object { -not (Test-Path -LiteralPath $_ -PathType Leaf) })
