@@ -159,6 +159,8 @@ Vanilla GPL draws car mirror reflections as static wide-angle camera view behind
 This approach doesn't work in VR, so GPLVR renders individual mirror reflections for each eye in a more physically correct way, which provides proper depth to the image. However, since each car in GPL (and numerous modded carsets) has its own mirror orientation, there's no way to automatically detect the right mirror orientation for every car.
 For that reason and to provide more personalised car setups, GPLVR has a mirror tweaking mode (VR Menu -> Cockpit -> Mirror Setup) where you can adjust mirror orientation and magnification. GPLVR offers ready-to-use mirror configurations for GPL Beta and GPL 2020 Demo distributions, but if you use a different mod or a car model, expect to spend some time adjusting mirrors the first time you enter a car. **The same mode exists for Pribluda panel**.
 
+If reflections look wrong in every mode, set Mirrors mode to `Vanilla` (VR Menu -> Performance). Mirrors will be rendered the same way GPL draws them, so they won't have any depth and they won't respond to head movement.
+
 
 ## Patches for GPL and GEM+ bugs
 
