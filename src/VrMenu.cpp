@@ -427,6 +427,11 @@ bool gplMenuHeadLocked() { return g_options.vrGplMenuMode != 1; }
 // The setup modes aim at things only a session has -- a car's glasses, and a Pribluda panel
 // that is drawn only while one is being driven -- so their rows are greyed out in the front end.
 bool inSession() { return !windowInFrontEnd(); }
+// Mirror setup also needs glasses to aim: none in mirrorMode -1 (Vanilla), nor on a car whose
+// glasses were not found in its model, which shows GPL's own mirror too.
+bool mirrorSetupAvailable() {
+    return inSession() && !mirrorVanilla() && mirrorConfigGlassCount() > 0;
+}
 // With Pribluda mode Off there is no panel to arrange or place, so the rows leave the page.
 bool pribludaSetupOffered() { return pribludaRowOffered() && g_options.vrHudMode != 0; }
 bool gplMenuFixed() { return g_options.vrGplMenuMode == 1; }
@@ -482,9 +487,10 @@ MenuRow g_rows[] = {
      "Positional audio panning effect intensity", kTabHeadset, headAudioWidthAdjustable},
 
     {"Camera position", kRowAction, kCommandCameraTweak, nullptr, nullptr, nullptr, 0, 0, 0,
-     "Adjust camera position in the cockpit", kTabCockpit, nullptr, inSession},
+     "Adjust camera position and cockpit scale for this car", kTabCockpit, nullptr, inSession},
     {"Mirror setup", kRowAction, kCommandMirrorTweak, nullptr, nullptr, nullptr, 0, 0, 0,
-     "Enter mirror tweaking mode to tune car mirrors", kTabCockpit, nullptr, inSession},
+     "Enter mirror tweaking mode to tune car mirrors", kTabCockpit, nullptr,
+     mirrorSetupAvailable},
     // vrHudMode: 0 off, 1 fixed in the car, 2 head-locked.
     {"Pribluda mode", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudMode, nullptr, 0,
      2, 1,
@@ -519,7 +525,8 @@ MenuRow g_rows[] = {
      "REQUIRES GPLVR RESTART! Save settings and restart GPLVR",
      kTabPerformance},
     {"Mirrors mode", kRowNamedInt, kCommandNone, nullptr, &g_options.mirrorMode, nullptr,
-     kMirrorSharedHeadCentre, kMirrorPerGlass, 1,
+     kMirrorVanilla, kMirrorPerGlass, 1,
+     "Vanilla: without depth, not tweakable and ignores head position\n"
      "2D: without depth, fastest\n"
      "2.5D: with depth, all mirrors share one rear view\n"
      "3D: with depth, each mirror gets its own view",
@@ -1528,6 +1535,7 @@ const char* namedValue(const MenuRow& row) {
         switch (*row.intValue) {
             case kMirrorShared: return "2.5D";
             case kMirrorSharedHeadCentre: return "2D";
+            case kMirrorVanilla: return "Vanilla";
             default: return "3D";
         }
     }
@@ -1781,6 +1789,15 @@ void runCommand(int command) {
             // rows say why they are not rather than opening onto nothing.
             if (windowInFrontEnd()) {
                 notice("Mirrors can only be tweaked in a car");
+                break;
+            }
+            if (mirrorVanilla()) {
+                notice("Vanilla mirrors are the game's own and can't be tweaked");
+                break;
+            }
+            if (mirrorConfigGlassCount() < 1) {
+                notice("This car's mirrors weren't found in its model, so it shows the game's "
+                       "own mirror");
                 break;
             }
             // The keyboard modes edit the same numbers. One owner at a time, decided
@@ -2399,6 +2416,8 @@ void applyBindings(Mode mode, const VrHandInput& hand, float seconds) {
         float raw = 0.0f;
         if (!axisValue(hand, binding.inputAxis, raw)) continue;
         axisTaken[slot] = true;
+        // A row with no axis and no action only holds its control still under its modifier.
+        if (binding.axis == TweakAxis::None && binding.action == TweakAction::None) continue;
         if (binding.mode != TweakMode::Absolute && raw == 0.0f) continue;
         command.value = raw * binding.scale;
 
@@ -2463,8 +2482,12 @@ void tweakSummary(Mode mode, char* out, size_t size) {
         // world shifting says which way, but not that a value is left over on another axis.
         case Mode::CameraTweak: {
             int selected = cameraConfigSelected();
-            _snprintf_s(out, size, _TRUNCATE, "Camera position: %s %+.3f m",
-                        cameraConfigDirectionName(selected), cameraConfigValue(selected));
+            if (selected == kCameraScale)
+                _snprintf_s(out, size, _TRUNCATE, "Camera position: cockpit scale %.2fx",
+                            cameraConfigValue(selected));
+            else
+                _snprintf_s(out, size, _TRUNCATE, "Camera position: %s %+.3f m",
+                            cameraConfigDirectionName(selected), cameraConfigValue(selected));
             break;
         }
         default:
@@ -3581,8 +3604,9 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             break;
         }
         case Mode::CameraTweak:
-            add("%s: cycle the axis to adjust (forward/up/right)", trigger);
+            add("%s: cycle what to adjust (forward/up/right/cockpit scale)", trigger);
             add("%s up/down: move the camera forward/back or up/down", stick);
+            add("%s up/down on cockpit scale: make the cockpit bigger/smaller", stick);
             add("%s left/right: move the camera left/right", stick);
             add("%s click: reset camera position", stick);
             add("%s: go back to VR menu", grip);
@@ -4171,6 +4195,16 @@ void vrMenuPoll() {
                 closeMenu(" -- the hand that opened it went away across the transition");
         }
         frontEndPointerRelease(frontEnd ? "the game left the race" : "the race started");
+    }
+
+    // Mirror setup loses its glasses when the mirror mode key picks Vanilla, or the car shows
+    // GPL's own mirror: back to the menu, as at a crossing.
+    if (state.mode == Mode::MirrorTweak && !frontEnd && !mirrorSetupAvailable() &&
+        state.hand >= 0 && state.hand < kHands) {
+        logf("vr menu: mirror setup closed -- %s", mirrorVanilla()
+                                                       ? "Mirrors mode is Vanilla"
+                                                       : "the car has no glasses to aim");
+        enterMode(Mode::Menu, state.hand);
     }
 
     if (frontEnd && state.mode == Mode::Closed) {

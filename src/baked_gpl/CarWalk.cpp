@@ -1,5 +1,6 @@
 #include "baked_gpl/CarWalk.h"
 
+#include "CarTeam.h"
 #include "DataRebase.h"
 #include "Hooks.h"
 #include "Log.h"
@@ -1517,6 +1518,7 @@ struct State {
     Addresses at;
     CarDrawFn original = nullptr;
     TeamInstanceFn teamInstance = nullptr;
+    int       lookupField = kRecordDriver;  // the render-record field teamInstance takes
     PoseFn    pose = nullptr;
     ShadowFn  shadow = nullptr;
     // Logged once each: a car's or the cockpit's walk faulted, the cockpit was drawn whole by GPL
@@ -2002,7 +2004,11 @@ void __fastcall carDraw(void* recordPointer, void*) {
     State& s = g_car;
     auto record = reinterpret_cast<uintptr_t>(recordPointer);
     int  driver = at<int32_t>(record + kRecordDriver);
-    auto instance = reinterpret_cast<uintptr_t>(s.teamInstance(driver));
+    // The lookup takes what GPL's draw passes it: the driver (GEM's layer) or the car's team
+    // (stock GPL's), CarTeam.h.
+    auto instance = reinterpret_cast<uintptr_t>(
+        s.teamInstance(s.lookupField == kRecordDriver ? driver
+                                                      : at<int32_t>(record + s.lookupField)));
     s.pose(reinterpret_cast<void*>(instance), recordPointer);
 
     bool      cockpit = at<uint32_t>(record + kRecordCockpit) != 0;
@@ -2084,16 +2090,21 @@ void carWalkInstall() {
     }
 
     // Is this the code report 103 read? The slot must hold the stock draw, which must start as
-    // read, and its two calls must reach the functions named above.
-    if (at<uint32_t>(slot) != kCarRecordDraw ||
-        std::memcmp(reinterpret_cast<const void*>(kCarRecordDraw), kCarRecordDrawStart,
-                    sizeof(kCarRecordDrawStart)) != 0) {
-        logf("baked cars: NOT installed -- the car vtable slot %08X holds %08X, or "
-             "gpl_carRecordDraw does not start as read; expected %08X",
+    // read -- in either team-model layer (CarTeam.h), whose lookup takes a different field of
+    // the record -- and its two calls must reach the functions named above.
+    if (at<uint32_t>(slot) != kCarRecordDraw) {
+        logf("baked cars: NOT installed -- the car vtable slot %08X holds %08X; expected "
+             "gpl_carRecordDraw %08X",
              static_cast<unsigned>(slot), at<uint32_t>(slot), static_cast<unsigned>(kCarRecordDraw));
         return;
     }
-    uintptr_t team = callTarget(kTeamInstanceCall);
+    uintptr_t   team = 0;
+    int         lookupField = 0;
+    const char* layerWhy = "";
+    if (!carTeamModelLookup(team, lookupField, layerWhy)) {
+        logf("baked cars: NOT installed -- %s; GPL draws the cars", layerWhy);
+        return;
+    }
     uintptr_t pose = callTarget(kPoseCall);
     if (!team || !pose) {
         logf("baked cars: NOT installed -- the calls in gpl_carRecordDraw reach %08X and %08X "
@@ -2104,18 +2115,27 @@ void carWalkInstall() {
     }
     if (pose != kPoseFunction) {
         const char* why = "";
-        uintptr_t   poseData = carPoseWrapperData(pose, kPoseFunction, why);
-        if (!poseData) {
+        const char* shape = "";
+        uintptr_t   poseData = 0;
+        if (!carPoseWrapperAccepted(pose, kPoseFunction, poseData, shape, why)) {
             logf("baked cars: NOT installed -- the pose call in gpl_carRecordDraw reaches %08X, "
-                 "neither gpl_carModelPoseFromRecord %08X nor its known wrapper: %s",
+                 "neither gpl_carModelPoseFromRecord %08X nor a wrapper of it: %s",
                  static_cast<unsigned>(pose), static_cast<unsigned>(kPoseFunction), why);
             return;
         }
-        logf("baked cars: the pose call in gpl_carRecordDraw reaches %08X, this image's wrapper of "
-             "gpl_carModelPoseFromRecord %08X: it stores the float at %08X into R+248 (the last "
-             "dial) and calls it. Every car is posed through the wrapper, as GPL's draw poses it",
-             static_cast<unsigned>(pose), static_cast<unsigned>(kPoseFunction),
-             static_cast<unsigned>(poseData));
+        if (poseData)
+            logf("baked cars: the pose call in gpl_carRecordDraw reaches %08X, %s of "
+                 "gpl_carModelPoseFromRecord %08X: it stores the float at %08X into R+248 (the "
+                 "last dial) and calls it. Every car is posed through the wrapper, as GPL's draw "
+                 "poses it",
+                 static_cast<unsigned>(pose), shape, static_cast<unsigned>(kPoseFunction),
+                 static_cast<unsigned>(poseData));
+        else
+            logf("baked cars: the pose call in gpl_carRecordDraw reaches %08X, %s of "
+                 "gpl_carModelPoseFromRecord %08X: it sets the car's dials its own way and calls "
+                 "it with its own two arguments. Every car is posed through the wrapper, as GPL's "
+                 "draw poses it",
+                 static_cast<unsigned>(pose), shape, static_cast<unsigned>(kPoseFunction));
     }
     // The body dispatch must be the call report 105 section 4.3 read, behind the `mov ecx, esi`
     // that hands it the root MATERIAL.
@@ -2131,6 +2151,7 @@ void carWalkInstall() {
     }
     if (!carBakeBind()) return;
     s.teamInstance = reinterpret_cast<TeamInstanceFn>(team);
+    s.lookupField = lookupField;
     s.pose = reinterpret_cast<PoseFn>(pose);
     s.original = reinterpret_cast<CarDrawFn>(kCarRecordDraw);
     s.shadow = reinterpret_cast<ShadowFn>(kShadowFunction);

@@ -1,7 +1,8 @@
 #pragma once
 
 // CarWalk.cpp's game addresses (gplc67.exe; reports 103 and 105, IDA 2026-10-24), moved out of it
-// to keep it under 2,500 lines. CarWalk.cpp alone includes this.
+// to keep it under 2,500 lines. CarWalk.cpp includes this, and CarTeam.cpp for the team model
+// lookup gpl_carRecordDraw calls.
 
 #include <cstdint>
 
@@ -13,8 +14,8 @@ namespace carwalk {
 // per cell the car is in) and the mirror-detail-0 loop 0x487BC2 (`call [eax]`).
 constexpr uintptr_t kCarVtableSlot = 0x00539AA4;
 constexpr uintptr_t kCarRecordDraw = 0x00486E50;  // gpl_carRecordDraw, thiscall, no arguments
-// Inside gpl_carRecordDraw, both rel32 calls: gpl_driverGetTeamModelInstance(R+32) and
-// gpl_carModelPoseFromRecord(I, R) 0x46D490, both cdecl.
+// Inside gpl_carRecordDraw, both rel32 calls: gpl_driverGetTeamModelInstance(R+32) (stock GPL:
+// 0x4064A0 with R+44, CarTeam.h) and gpl_carModelPoseFromRecord(I, R) 0x46D490, both cdecl.
 constexpr uintptr_t kTeamInstanceCall = 0x00486E5D;
 constexpr uintptr_t kPoseCall = 0x00486E69;
 constexpr uintptr_t kPoseFunction = 0x0046D490;
@@ -32,9 +33,8 @@ constexpr uintptr_t kBodyCall = 0x0048703F;
 constexpr uintptr_t kNodeDispatch = 0x004CE740;  // gpl_renderNodeDispatch, thiscall (ecx = node)
 constexpr unsigned char kBodyCallBefore[] = {0x8B, 0xCE};  // mov ecx, esi
 
-// gpl_carRecordDraw's first 13 bytes, up to the call of the team lookup.
-constexpr unsigned char kCarRecordDrawStart[] = {0x83, 0xEC, 0x14, 0x53, 0x55, 0x56, 0x57,
-                                                 0x8B, 0xF9, 0x8B, 0x47, 0x20, 0x50};
+// gpl_carRecordDraw's first 13 bytes, up to the call of the team lookup, are checked by CarTeam.cpp
+// (carTeamModelLookup): `mov eax, [edi+20h]` in GEM's team-model layer, `[edi+2Ch]` in stock GPL's.
 
 // Reference-link data, placed through rebase().
 constexpr uintptr_t kPolygonsDrawn = 0x0086A0E4;    // gpl_statGfxPolysDrawn, ++ per polygon emitted

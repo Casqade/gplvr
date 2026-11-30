@@ -87,8 +87,16 @@ constexpr size_t kConfigSize = 0x228;
 // config ARGUMENT -- the DLL's .text holds no absolute reference to any of them -- so a
 // copy passed in place of the live object is honoured in full, while pribluda's own call
 // goes on drawing the monitor from the original.
+//
+// VISIBILITY IS THE EXCEPTION: the copy always takes the live object's show flags. The
+// telemetry tick (prib_gplHook_telemetryTick, on the sim task) builds the three boards' rows
+// only while the LIVE object shows them -- absolute reads at +0x12C99, +0x12D94, +0x12DFB and
+// +0x12E67 -- so a board the copy showed and the live object hid was drawn with rows nobody
+// rebuilt, and stood still. gplvr_pribluda.ini's `show` lines are written into the live flags
+// once instead (applyStartState), and from there pribluda's hotkeys own them.
 constexpr int kOffDashShow = 64;
-constexpr int kOffBarRatio = 184;  // double, [global] blackBarRatio
+constexpr int kOffOverlayBoards = 180;  // byte, [global] overlayBoards: one board at a time
+constexpr int kOffBarRatio = 184;       // double, [global] blackBarRatio
 
 struct Panel {
     const char* section;
@@ -114,6 +122,9 @@ constexpr Panel kPanels[] = {
     {"fps", "show", "X", "Y", 536, 540, 544},
 };
 constexpr int kPanelCount = sizeof(kPanels) / sizeof(kPanels[0]);
+
+// playerboard, leaderboard, trackpositionboard: the three overlayBoards makes exclusive.
+constexpr int kBoardPanels[] = {3, 4, 5};
 
 constexpr const char* kLayoutFile = "gplvr_pribluda.ini";
 constexpr int         kUnset = INT_MIN;
@@ -145,8 +156,8 @@ constexpr const char* kDefaultLayout =
     ";\r\n"
     "; Same section and key names as PRIBLUDA.INI. Only positions, `show` and the dash's\r\n"
     "; `width` are read; colours, driver counts and key bindings still come from PRIBLUDA.INI.\r\n"
-    "; `show` here overrides pribluda's hotkeys for that widget in VR -- delete its\r\n"
-    "; line if you want to use the hotkeys.\r\n"
+    "; `show` is what a widget starts as in VR. Pribluda's hotkeys and the VR menu switch it\r\n"
+    "; from there, and saving the layout keeps what is on. Delete a line to let PRIBLUDA.INI decide.\r\n"
     "\r\n"
     "[times]\r\nshow = 1\r\nX =0.3483\r\nY =0.2707\r\n\r\n"
     "[playerboard]\r\nshow = 1\r\nX =0.7935\r\nY =0.2867\r\n\r\n"
@@ -199,7 +210,7 @@ struct Fraction {
 };
 
 struct Override {
-    int      show = kUnset;
+    int      show = kUnset;  // the VR start state, written into pribluda's own flag once
     Fraction x;
     Fraction y;
 };
@@ -457,6 +468,8 @@ void redirectMonitorDraw(HMODULE module) {
          kRvaMonitorDrawCall);
 }
 
+void applyStartState();
+
 // Resolve pribluda once it is loaded. gpl_rasterBegin loads it with LoadLibraryA long
 // after gplvr attaches, and a player who has not installed it never loads it at all, so
 // this keeps looking until it finds the module and then stops for good.
@@ -512,6 +525,7 @@ bool bind() {
          *g_prib.rasterizerKind, *g_prib.fontListsReady > 0 ? "built" : "not built yet");
 
     loadLayout();
+    applyStartState();
 
     if (!patchModuleImport(module, "GetClientRect",
                            reinterpret_cast<void*>(&pribludaGetClientRect),
@@ -651,15 +665,72 @@ void setInt(unsigned char* config, int offset, int value) {
     std::memcpy(config + offset, &value, sizeof(value));
 }
 
+// pribluda's own show flag for a panel (-1 for the dash), or null before bind().
+unsigned char* liveShow(int panel) {
+    if (!g_prib.config) return nullptr;
+    unsigned char* config = static_cast<unsigned char*>(g_prib.config);
+    return config + (panel < 0 ? kOffDashShow : kPanels[panel].show);
+}
+
+int& layoutShow(int panel) {
+    return panel < 0 ? g_layout.dash.show : g_layout.panel[panel].show;
+}
+
+bool isBoard(int panel) {
+    for (int board : kBoardPanels) {
+        if (board == panel) return true;
+    }
+    return false;
+}
+
+// Switch a widget the way its hotkey does (prib_pollHotkeys): with overlayBoards set, a board
+// turned on turns the other two off, and every toggle raises prib_repaintBars.
+bool setLiveShow(int panel, int show) {
+    unsigned char* flag = liveShow(panel);
+    if (!flag) return false;
+    unsigned char value = show ? 1 : 0;
+    if (*flag == value) return false;
+    *flag = value;
+    unsigned char* config = static_cast<unsigned char*>(g_prib.config);
+    if (value && isBoard(panel) && config[kOffOverlayBoards]) {
+        for (int board : kBoardPanels) {
+            if (board != panel) *liveShow(board) = 0;
+        }
+    }
+    *g_prib.clearBars = 1;
+    return true;
+}
+
+// The `show` lines of gplvr_pribluda.ini are what each widget starts as in VR: written into
+// pribluda's own flags when gplvr binds, as pribluda's loader writes PRIBLUDA.INI's, and again
+// when the layout is reset. A widget without a line keeps PRIBLUDA.INI's state.
+void applyStartState() {
+    if (!g_layout.present || !g_prib.config) return;
+    char text[256] = {};
+    int  used = 0;
+    for (int panel = -1; panel < kPanelCount; ++panel) {
+        int show = layoutShow(panel);
+        if (show == kUnset) continue;
+        *liveShow(panel) = show ? 1 : 0;
+        const char* name = panel < 0 ? "dash" : kPanels[panel].section;
+        const char* key = panel < 0 ? "show" : kPanels[panel].showKey;
+        int length = _snprintf_s(text + used, sizeof(text) - used, _TRUNCATE, " %s.%s=%d",
+                                 name, key, show ? 1 : 0);
+        if (length < 0) break;
+        used += length;
+    }
+    logf("pribluda: VR start state from %s:%s -- pribluda's hotkeys and the VR menu switch "
+         "them from here",
+         g_layoutPath, used ? text : " none (no show lines)");
+}
+
 void buildCopies(int width, int height) {
     std::memcpy(g_panels, g_prib.config, kConfigSize);
     for (int i = 0; i < kPanelCount; ++i) {
         const Override& o = g_layout.panel[i];
-        if (o.show != kUnset) setFlag(g_panels, kPanels[i].show, o.show);
         if (o.x.set) setInt(g_panels, kPanels[i].x, toPixels(o.x, width));
         if (o.y.set) setInt(g_panels, kPanels[i].y, toPixels(o.y, height));
     }
-    if (g_layout.dash.show != kUnset) setFlag(g_panels, kOffDashShow, g_layout.dash.show);
 
     // The dash puts its row blackBarRatio of its screen's height up from the bottom, 2
     // texels further down. At 1.0 that is the top of the screen it is given, which dashArea
@@ -783,18 +854,18 @@ bool elementPosition(int element, Fraction*& x, Fraction*& y) {
         x = &g_layout.dash.x;
         y = &g_layout.dash.y;
     } else {
-        if (panel == kPanelPatch && !g_panels[kPanels[kPanelTyres].show]) panel = kPanelTyres;
+        unsigned char* tyresShown = liveShow(kPanelTyres);
+        if (panel == kPanelPatch && tyresShown && !*tyresShown) panel = kPanelTyres;
         x = &g_layout.panel[panel].x;
         y = &g_layout.panel[panel].y;
     }
     return x->set && y->set;
 }
 
-// Shown in the copies last drawn from, and placed by the layout file. The rest are skipped:
-// a hidden element has nothing to look at, and one without a position has nothing to write.
+// Shown by pribluda's own flag, which is what both its draw and its tick go by.
 bool elementShown(int element) {
-    int panel = kElements[element].panel;
-    return panel < 0 ? g_dash[kOffDashShow] != 0 : g_panels[kPanels[panel].show] != 0;
+    unsigned char* flag = liveShow(kElements[element].panel);
+    return flag && *flag != 0;
 }
 
 // A HIDDEN ELEMENT IS STILL SELECTABLE, and that is the whole point.
@@ -889,19 +960,33 @@ void writeFraction(const char* section, const char* key, const Fraction& f, int&
     writeValue(section, key, text, written, failed, error);
 }
 
-// An element with no `show` line follows pribluda's own hotkeys, which the file's header
-// offers as a thing to arrange by deleting the line. Writing one in would take that away,
-// so an unset flag stays unset.
-void writeShow(const char* section, const char* key, int show, int& written, int& failed,
+// What is on now becomes the start state. An element with no `show` line starts as
+// PRIBLUDA.INI says, which the file's header offers as a thing to arrange by deleting the
+// line. Writing one in would take that away, so an unset flag stays unset.
+void writeShow(const char* section, const char* key, int panel, int& written, int& failed,
                DWORD& error) {
-    if (show == kUnset) return;
+    int&           show = layoutShow(panel);
+    unsigned char* flag = liveShow(panel);
+    if (show == kUnset || !flag) return;
+    show = *flag ? 1 : 0;
     writeValue(section, key, show ? " 1" : " 0", written, failed, error);
+}
+
+// True when a widget with a `show` line is not in its start state: a hotkey or the VR menu
+// switched it, which is a change to save as much as a move is.
+bool startStateChanged() {
+    for (int panel = -1; panel < kPanelCount; ++panel) {
+        int            show = layoutShow(panel);
+        unsigned char* flag = liveShow(panel);
+        if (show != kUnset && flag && (*flag ? 1 : 0) != show) return true;
+    }
+    return false;
 }
 
 // WritePrivateProfileString replaces each value in place, so the file's comments and order
 // survive.
 void saveLayout() {
-    if (!g_tweak.moved) {
+    if (!g_tweak.moved && !startStateChanged()) {
         logf("pribluda: nothing was moved, %s left as it was", g_layoutPath);
         return;
     }
@@ -913,21 +998,20 @@ void saveLayout() {
                       failed, error);
         writeFraction(kPanels[i].section, kPanels[i].yKey, g_layout.panel[i].y, written,
                       failed, error);
-        writeShow(kPanels[i].section, kPanels[i].showKey, g_layout.panel[i].show, written,
-                  failed, error);
+        writeShow(kPanels[i].section, kPanels[i].showKey, i, written, failed, error);
     }
     writeFraction("dash", "X", g_layout.dash.x, written, failed, error);
     writeFraction("dash", "Y", g_layout.dash.y, written, failed, error);
     writeFraction("dash", "width", g_layout.dashWidth, written, failed, error);
-    writeShow("dash", "show", g_layout.dash.show, written, failed, error);
+    writeShow("dash", "show", -1, written, failed, error);
     g_tweak.moved = false;
     if (failed) {
         logf("pribluda: %d of %d HUD values could not be written to %s (error %lu) -- the "
              "panel keeps them until the game exits",
              failed, written + failed, g_layoutPath, error);
     } else {
-        logf("pribluda: %d HUD values written to %s -- positions, dash width and every "
-             "show flag the file sets",
+        logf("pribluda: %d HUD values written to %s -- positions, dash width, and what is on "
+             "now as the VR start state of every widget the file has a show line for",
              written, g_layoutPath);
     }
 }
@@ -1277,6 +1361,7 @@ bool pribludaResetLayout() {
         return false;
     }
     loadLayout();
+    applyStartState();
     logf("pribluda: the layout is back to the shipped one; %s has been rewritten",
          g_layoutPath);
     return true;
@@ -1365,20 +1450,13 @@ bool pribludaElementResetPosition(int element) {
 
 int pribludaElementShow(int element) {
     if (element < 0 || element >= kElementCount) return -1;
-    int panel = kElements[element].panel;
-    int show = panel < 0 ? g_layout.dash.show : g_layout.panel[panel].show;
-    return show == kUnset ? -1 : (show ? 1 : 0);
+    unsigned char* flag = liveShow(kElements[element].panel);
+    return flag ? (*flag ? 1 : 0) : -1;
 }
 
 bool pribludaElementSetShow(int element, int show) {
     if (element < 0 || element >= kElementCount) return false;
-    int  panel = kElements[element].panel;
-    int  value = show ? 1 : 0;
-    int& slot = panel < 0 ? g_layout.dash.show : g_layout.panel[panel].show;
-    if (slot == value) return false;
-    slot = value;
-    g_tweak.moved = true;
-    return true;
+    return setLiveShow(kElements[element].panel, show);
 }
 
 float pribludaDashWidth() {

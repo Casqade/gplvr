@@ -31,7 +31,9 @@
 // A LAYOUT OF ITS OWN. pribluda.ini is read once into one config object, so gplvr keeps a
 // copy, refreshed from the live one every frame so hotkeys still reach it, overwrites the
 // positions from gplvr_pribluda.ini -- fractions of the panel -- and passes the copy to the
-// draw. The monitor keeps its own layout.
+// draw. The monitor keeps its own layout. Visibility is pribluda's own in both: the copy
+// takes the live show flags, because the telemetry tick builds the boards only while those
+// show them. The file's `show` lines are the VR start state, written into the live flags once.
 //
 // Addresses and reasoning: prib_hudDraw, prib_rasterHook_drawsHud and
 // prib_gplHook_telemetryTick in the pribluda.dll IDB.
@@ -124,10 +126,10 @@ bool pribludaElementSetPosition(int element, float x, float y);
 bool pribludaElementFilePosition(int element, float& x, float& y);
 bool pribludaElementResetPosition(int element);
 
-// The element's show flag as the layout override holds it: -1 when the file says nothing
-// about it, otherwise 0 or 1. Setting it reaches the next frame's copies, and saveLayout
-// writes it back. An element the file says nothing about keeps saying nothing, so it goes
-// on following pribluda's own hotkeys.
+// The element's show flag in pribluda itself: 0 or 1, -1 before pribluda is bound. Setting it
+// is what the element's hotkey does, overlayBoards included, so it reaches the monitor, the
+// panel and the telemetry tick alike. saveLayout writes what is on as the start state of
+// every element the file has a `show` line for; one without a line keeps having none.
 int  pribludaElementShow(int element);
 bool pribludaElementSetShow(int element, int show);
 

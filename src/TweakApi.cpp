@@ -186,8 +186,11 @@ bool applyMirror(const TweakCommand& command) {
 
     int glasses = mirrorConfigGlassCount();
     if (glasses < 1)
-        return refuse("no glasses have been laid out for this car yet -- the mirror panes have "
-                      "not run, so there is nothing to aim");
+        return refuse(mirrorVanilla()
+                          ? "Vanilla mirrors are GPL's own and cannot be aimed -- pick another "
+                            "Mirrors mode"
+                          : "no glasses have been laid out for this car -- its mirrors were not "
+                            "found in the model, or the mirror panes have not run yet");
 
     if (command.action == TweakAction::Select ||
         command.action == TweakAction::SelectNext ||
@@ -265,12 +268,17 @@ bool applyMirror(const TweakCommand& command) {
     if (!mirrorRange(command.axis, first).exists)
         return refuse("the mirror has no such axis -- check the binding table");
 
+    // A car with no side glass at all -- one centre mirror -- has nothing to keep symmetric, so
+    // "all mirrors" yaws its centre glasses as they are.
+    bool anySide = false;
+    for (int i = 0; i < glasses; ++i) anySide = anySide || mirrorConfigGlassSide(i) != 0;
+
     bool changed = false;
     for (int i = first; i <= last; ++i) {
         TweakCommand one = command;
         // Every glass together turns each by its side, so the pair moves symmetrically and a
         // glass on the centreline keeps its yaw.
-        if (glass < 0 && command.axis == TweakAxis::Yaw) {
+        if (glass < 0 && command.axis == TweakAxis::Yaw && anySide) {
             int side = mirrorConfigGlassSide(i);
             if (!side) continue;
             one.value *= static_cast<float>(side);
@@ -395,8 +403,7 @@ bool applyHudElement(const TweakCommand& command) {
         case TweakAction::Toggle: {
             const int show = pribludaElementShow(element);
             if (show < 0)
-                return refuse("that HUD element has no show key in gplvr_pribluda.ini, so "
-                              "there is nothing to toggle");
+                return refuse("pribluda is not bound yet, so there is nothing to toggle");
             const bool changed = pribludaElementSetShow(element, show ? 0 : 1);
             if (changed) {
                 logf("tweak: HUD element '%s' is now %s", pribludaElementName(element),
@@ -648,12 +655,19 @@ TweakRange cameraRange(TweakAxis axis, int32_t index) {
     if (direction < 0 || direction >= kCameraDirections || axis != cameraAxisOf(direction))
         return range;
     range.exists = true;
+    range.current = cameraConfigValue(direction);
+    range.defaultValue = cameraConfigDefault(direction);
+    range.step = 0.01f;
+    if (direction == kCameraScale) {
+        range.minimum = kCameraMinScale;
+        range.maximum = kCameraMaxScale;
+        range.rate = 0.25f;  // per second at full deflection
+        range.unit = "x";
+        return range;
+    }
     range.minimum = -kCameraMaxOffset;
     range.maximum = kCameraMaxOffset;
     range.rate = 0.15f;  // metres per second at full deflection
-    range.step = 0.01f;
-    range.current = cameraConfigValue(direction);
-    range.defaultValue = 0.0f;
     range.unit = "m";
     return range;
 }
@@ -690,7 +704,8 @@ bool applyCamera(const TweakCommand& command) {
             int  last = command.index >= 0 ? first : kCameraDirections - 1;
             bool changed = false;
             for (int direction = first; direction <= last; ++direction)
-                changed = cameraConfigSetValue(direction, 0.0f) || changed;
+                changed = cameraConfigSetValue(direction, cameraConfigDefault(direction)) ||
+                          changed;
             if (changed) {
                 logf("camera: %s back to where GPL puts it",
                      command.index >= 0 ? cameraConfigDirectionName(first) : "the whole camera");
@@ -725,6 +740,11 @@ const TweakBinding kMirrorBindings[] = {
     {TweakTarget::Mirror, TweakInputAxis::StickY, TweakInputButton::None,
      TweakInputButton::Trigger, TweakAxis::Fov, TweakAction::None, TweakMode::Rate, -1.0f,
      "trigger held: stick forward zooms the mirror in, back zooms it out", kMirrorPageAim},
+    // While zooming, a stick pushed slightly off its axis leaves the mirror's aim alone.
+    {TweakTarget::Mirror, TweakInputAxis::StickX, TweakInputButton::None,
+     TweakInputButton::Trigger, TweakAxis::None, TweakAction::None, TweakMode::Rate, 0.0f,
+     "trigger held: stick left and right does nothing, so zooming does not turn the mirror",
+     kMirrorPageAim},
     {TweakTarget::Mirror, TweakInputAxis::StickX, TweakInputButton::None,
      TweakInputButton::None, TweakAxis::Yaw, TweakAction::None, TweakMode::Rate, 1.0f,
      "stick left and right turns the mirror", kMirrorPageAim},
@@ -819,10 +839,11 @@ const TweakBinding kCameraBindings[] = {
      "X selected: stick left and right moves the camera left and right"},
     {TweakTarget::Camera, TweakInputAxis::StickY, TweakInputButton::None,
      TweakInputButton::None, TweakAxis::Y, TweakAction::None, TweakMode::Rate, 1.0f,
-     "Y or Z selected: stick forward moves the camera up or forward, back moves it down or back"},
+     "Y or Z selected: stick forward moves the camera up or forward, back moves it down or back; "
+     "scale selected: forward makes the cockpit bigger, back smaller"},
     {TweakTarget::Camera, TweakInputAxis::None, TweakInputButton::Trigger,
      TweakInputButton::None, TweakAxis::None, TweakAction::SelectNext, TweakMode::Absolute, 1.0f,
-     "trigger: the next direction to adjust -- Z, Y, X and round again"},
+     "trigger: the next value to adjust -- Z, Y, X, scale and round again"},
     {TweakTarget::Camera, TweakInputAxis::None, TweakInputButton::StickClick,
      TweakInputButton::None, TweakAxis::None, TweakAction::Reset, TweakMode::Absolute, 1.0f,
      "stick click: the camera back to where GPL puts it"},

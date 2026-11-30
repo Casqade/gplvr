@@ -1,5 +1,6 @@
 #include "MirrorGeometry.h"
 
+#include "CarTeam.h"
 #include "DataRebase.h"
 #include "Log.h"
 
@@ -10,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 namespace gplvr {
 namespace {
@@ -19,7 +21,9 @@ namespace {
 // gpl_teamModelLoadBindNodes (0x4067E0) computes its record as `72 * (5 * team) + 24660640`,
 // i.e. 360 bytes per team from 0x01784AA0 (24660640 decimal, which is the constant to read --
 // this shipped once as 0x017A3B60, a transcription that lands 0x1F0C0 past the end of modbss, so
-// rebase() refused it and the derivation never ran), and fills:
+// rebase() refused it and the derivation never ran). That is GEM's team-model layer; stock GPL
+// (the rx mod) keeps seven at 0x5A0F30. CarTeam.h decides which and hands out the record. It
+// fills:
 //     record+0    the loaded Obj3d
 //     record+152  gpl_obj3dHandleByName("cockpit") -- a POINTER TO THE LIVE PRIM NODE
 // and the other HAND nodes at +116..+232. The handle is the node itself: the same function
@@ -30,9 +34,7 @@ namespace {
 // immediately above the cockpit node, so a walk that starts at the root places their mirrors
 // twenty metres to the left. Starting at the bound node steps over it, which is also what the
 // engine does when it draws the cockpit.
-constexpr uintptr_t kRetailTeamRecords = 0x01784AA0;
-constexpr int       kTeamRecordBytes = 360;
-constexpr int       kCockpitHandleOffset = 152;
+constexpr int kCockpitHandleOffset = 152;
 
 // gpl_mirrorMip: gpl_carsetLoadMirrorMip's gpl_resourceAcquire(&gpl_mirrorMip, 1, "mirror.mip").
 // A material node's mip word is the same handle space -- it is passed straight to mipSetCurrent
@@ -89,7 +91,12 @@ constexpr int kMaxNodes = 20000;
 // back -- a deep tree, not a cycle. The walk is bounded by kMaxNodes whatever this is set to,
 // so a cycle would still refuse with a node count rather than run away.
 constexpr int kMaxDepth = 256;
-constexpr int kMaxPolys = 96;
+
+// Every polygon that binds mirror.mip, glass or not. The most measured on any car is 35 (the
+// 2020 demo's 330P4, 2026-11-30, every car set in hand); the bound is room above that. A Python
+// replay once counted 352 on the sports-car mod's Lola T70 by reading its 348 "MIRROR" chrome
+// materials (flags 0x2C) as binding the mip; the loader never acquires one for those flags.
+constexpr int kMaxPolys = 1024;
 
 // The walk's frontier. A list node can hold 4096 children and pushes them all, so this is that
 // plus room for the depth beneath it rather than a multiple of the depth.
@@ -423,9 +430,15 @@ void walkFrom(Walk& walk, uintptr_t root, const Xform& rootPlace) {
                 if (!readWords(frame.node, words, sizeof(words))) break;
                 uintptr_t mip = frame.mip;
                 uint32_t  flags = words[2];
-                // The one branch of sub_4CC7B0 that puts a mip in word 3. Mirror materials in
-                // both car sets use flags 0x01, 0x05 and 0x0D, all of which take it.
-                if (((flags & 1) && !(flags & 0x10)) || (flags & 0x20)) mip = words[3];
+                // Word 3 holds a mip HANDLE only when gpl_nodeMaterialAcquireMips (0x4CCD30) loaded
+                // one there: flags & 1 without 0x10. A material with 0x20 alone keeps word 3 as the
+                // file wrote it -- a small integer, 0..15 on the cars measured -- which could equal
+                // a mirror handle by accident, so it binds no mip. Mirror materials in every car
+                // set measured use flags 0x01, 0x05 and 0x0D, all of which load one.
+                if ((flags & 1) && !(flags & 0x10))
+                    mip = words[3];
+                else if (flags & 0x20)
+                    mip = 0;
                 push(words[1], frame.place, mip);
                 break;
             }
@@ -611,31 +624,82 @@ int keepOutline(MirrorSurface& s, const Vec3 corner[], int count, const Vec3& ac
     return keptCount;
 }
 
-void group(Walk& walk, MirrorSurfaceSet& out) {
-    int groups = 0;
-    for (int i = 0; i < walk.polys; ++i) {
-        if (walk.poly[i].group >= 0) continue;
+// -- WHAT IS NOT A GLASS ------------------------------------------------------------------
+//
+// A group of mirror.mip polygons is a rear-view glass only when it looks like one. Every glass in
+// the 2020 demo, the stock 1967 cars, the sports-car mod and ca66, measured from their .3do files,
+// is at most 170 mm across, reads 4 to 17 units of texture per metre and faces astern. No car in
+// hand has a group this rejects (2026-11-30); it is a guard for a mod that does chrome bodywork with
+// mirror.mip itself. Such a group keeps its authored UVs and gets no pane, region or aim.
+constexpr float kMaxGlassSpan = 0.40f;   // metres, across the longer in-plane axis
+constexpr float kMinGlassUvPerMetre = 1.0f;
+constexpr float kMinGlassAstern = 0.5f;  // |normal.x|: within 60 degrees of the car's axis
+
+const char* notGlassBecause(const MirrorSurface& s) {
+    float span = 2.0f * (s.halfWidth > s.halfHeight ? s.halfWidth : s.halfHeight);
+    float uvSpan = (s.u1 - s.u0) > (s.v1 - s.v0) ? (s.u1 - s.u0) : (s.v1 - s.v0);
+    if (span > kMaxGlassSpan) return "wider than any glass";
+    if (uvSpan / span < kMinGlassUvPerMetre) return "the texture is stretched over it as bodywork";
+    if (std::fabs(s.normal[0]) < kMinGlassAstern) return "it does not face astern";
+    return nullptr;
+}
+
+// A glass is a centre glass when it is within 5 cm of the centreline, or when side glasses lie
+// further out on both sides of it: the sports-car mod's GT40 Mk IV hangs its interior mirror
+// 0.22 m to the driver's side, between wings at +0.99 and -0.66 m, which named it "left2" and
+// yawed it with the left wing in "all mirrors". Any other glass is named after its side.
+constexpr float kCentreBand = 0.05f;
+constexpr float kSideGlassBeyond = 0.20f;
+
+void labelGlasses(MirrorSurfaceSet& out) {
+    for (int i = 0; i < out.count; ++i) {
+        float y = out.surface[i].centre[1];
+        bool  outLeft = false, outRight = false;
+        for (int j = 0; j < out.count; ++j) {
+            if (j == i) continue;
+            float other = out.surface[j].centre[1];
+            outLeft = outLeft || other > y + kSideGlassBeyond;
+            outRight = outRight || other < y - kSideGlassBeyond;
+        }
+        const char* label = std::fabs(y) <= kCentreBand || (outLeft && outRight)
+                                ? "centre"
+                                : (y > 0.0f ? "left" : "right");
+        strncpy_s(out.surface[i].label, label, _TRUNCATE);
+    }
+}
+
+// Polygons that touch and share a plane, as indices into walk.poly with their group set.
+// Transitive: a facet joins the group when it matches ANY member, so a curved dish is one surface
+// even though its first and last facets are 37 degrees apart. Breadth-first from each seed, so
+// each member is compared with the rest once: a car with a thousand chromed polygons stays a
+// million tests rather than a billion.
+int clusterPolys(Walk& walk) {
+    static int queue[kMaxPolys];
+    int        groups = 0;
+    for (int seed = 0; seed < walk.polys; ++seed) {
+        if (walk.poly[seed].group >= 0) continue;
         int mine = groups++;
-        walk.poly[i].group = mine;
-        // Transitive: a facet joins the group when it matches ANY member, so a curved dish is
-        // one surface even though its first and last facets are 37 degrees apart.
-        bool grew = true;
-        while (grew) {
-            grew = false;
+        walk.poly[seed].group = mine;
+        int head = 0, tail = 0;
+        queue[tail++] = seed;
+        while (head < tail) {
+            const Poly& member = walk.poly[queue[head++]];
             for (int j = 0; j < walk.polys; ++j) {
-                if (walk.poly[j].group >= 0) continue;
-                for (int k = 0; k < walk.polys; ++k) {
-                    if (walk.poly[k].group != mine) continue;
-                    float alignment = std::fabs(dot(walk.poly[j].normal, walk.poly[k].normal));
-                    if (alignment >= kCoplanarDot && nearby(walk.poly[j], walk.poly[k])) {
-                        walk.poly[j].group = mine;
-                        grew = true;
-                        break;
-                    }
+                Poly& other = walk.poly[j];
+                if (other.group >= 0) continue;
+                if (std::fabs(dot(other.normal, member.normal)) >= kCoplanarDot &&
+                    nearby(other, member)) {
+                    other.group = mine;
+                    queue[tail++] = j;
                 }
             }
         }
     }
+    return groups;
+}
+
+void group(Walk& walk, MirrorSurfaceSet& out) {
+    int groups = clusterPolys(walk);
 
     for (int g = 0; g < groups && out.count < kMaxMirrorSurfaces; ++g) {
         Vec3  centre, normal, lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
@@ -675,8 +739,8 @@ void group(Walk& walk, MirrorSurfaceSet& out) {
         s.normal[1] = normal.y;
         s.normal[2] = normal.z;
 
-        // In-plane axes: the one closest to the car's Y is "width", because that is the axis
-        // kPaneGeometry's halfWidth has always meant and what aimPane maps onto the texture.
+        // In-plane axes: the one closest to the car's Y is "width", which is what aimPane maps
+        // onto the texture's horizontal.
         Vec3 across = normalise(cross(normal, Vec3{0.0f, 0.0f, 1.0f}));
         if (length(across) < 0.5f) across = normalise(cross(normal, Vec3{1.0f, 0.0f, 0.0f}));
         Vec3 up = normalise(cross(normal, across));
@@ -684,6 +748,7 @@ void group(Walk& walk, MirrorSurfaceSet& out) {
         // The corners' extent along the two in-plane axes, from the mean: its middle is the
         // glass's centre, its half the half sizes.
         float aLo = 1e9f, aHi = -1e9f, bLo = 1e9f, bHi = -1e9f;
+        float deviation = 0.0f;  // the farthest corner off the plane through the mean
         bool  measured = true;
         Vec3  corner[kMaxOutlineGather];
         int   corners = 0;
@@ -703,6 +768,8 @@ void group(Walk& walk, MirrorSurfaceSet& out) {
                 Vec3  at = apply(p.place, Vec3{xyz[0], xyz[1], xyz[2]});
                 Vec3  d = at - centre;
                 float a = dot(d, across), b = dot(d, up);
+                float off = std::fabs(dot(d, normal));
+                if (off > deviation) deviation = off;
                 if (gathered) gathered = gatherCorner(corner, corners, at);
                 aLo = a < aLo ? a : aLo;
                 aHi = a > aHi ? a : aHi;
@@ -738,6 +805,17 @@ void group(Walk& walk, MirrorSurfaceSet& out) {
         s.v1 = v1;
         s.polygons = members;
 
+        if (const char* why = notGlassBecause(s)) {
+            ++out.notGlass;
+            logf("mirror geometry: %d polygon%s at %+.3f %+.3f %+.3f, %.0f x %.0f mm, %.0f mm off "
+                 "flat, normal %+.2f %+.2f %+.2f, u %.3f-%.3f v %.3f-%.3f, bind mirror.mip and are "
+                 "not a glass -- %s. Left as the model has them.",
+                 members, members == 1 ? "" : "s", s.centre[0], s.centre[1], s.centre[2],
+                 s.halfWidth * 2000.0f, s.halfHeight * 2000.0f, deviation * 1000.0f, s.normal[0],
+                 s.normal[1], s.normal[2], u0, u1, v0, v1, why);
+            continue;
+        }
+
         // The polygon nodes themselves, deduplicated: the LOD selector walks every branch, so one
         // node can be reached more than once, and rewriting its UVs twice would remap an
         // already-remapped range.
@@ -759,11 +837,6 @@ void group(Walk& walk, MirrorSurfaceSet& out) {
             s.polyMean[s.polys][2] = p.centre.z;
             s.poly[s.polys++] = p.node;
         }
-        // Y is left-positive, so the sign names the side and a glass on the centreline is the
-        // ceiling mirror of a closed car. 5 cm either side of centre is still "centre": the
-        // 330P4's is at Y = +0.0009.
-        const char* label = centre.y > 0.05f ? "left" : (centre.y < -0.05f ? "right" : "centre");
-        strncpy_s(s.label, label, _TRUNCATE);
         ++out.count;
     }
 
@@ -779,6 +852,9 @@ void group(Walk& walk, MirrorSurfaceSet& out) {
             }
         }
     }
+    // Y is left-positive, so the sign names the side, except for the centre glasses labelGlasses
+    // finds. The 330P4's ceiling mirror is at Y = +0.0009.
+    labelGlasses(out);
 
     // The UV remap needs every polygon of a surface, not most of them: a glass with some facets
     // moved to a new region and some left on the old one would show two reflections at once.
@@ -792,15 +868,15 @@ void group(Walk& walk, MirrorSurfaceSet& out) {
 
 bool mirrorGeometryDerive(int team, MirrorSurfaceSet& out) {
     out = MirrorSurfaceSet{};
-    if (team < 0 || team >= 50) {
-        out.refusal = "the team index is outside the model table";
+    uintptr_t record = carTeamRecord(team);
+    if (!record) {
+        out.refusal = "the team index is outside this executable's team model records";
         return false;
     }
 
-    uintptr_t records = rebase(kRetailTeamRecords);
     uintptr_t mirrorMipSlot = rebase(kRetailMirrorMip);
-    if (!records || !mirrorMipSlot) {
-        out.refusal = "the team model records or the mirror mip could not be placed in this image";
+    if (!mirrorMipSlot) {
+        out.refusal = "the mirror mip could not be placed in this image";
         return false;
     }
 
@@ -810,7 +886,6 @@ bool mirrorGeometryDerive(int team, MirrorSurfaceSet& out) {
         return false;
     }
 
-    uintptr_t record = records + static_cast<uintptr_t>(kTeamRecordBytes) * team;
     uint32_t  cockpit = 0;
     if (!readWord(record + kCockpitHandleOffset, cockpit) || !plausiblePointer(cockpit)) {
         out.refusal = "this team has no bound cockpit node -- its model is not loaded";
@@ -860,7 +935,9 @@ bool mirrorGeometryDerive(int team, MirrorSurfaceSet& out) {
         ++skipped;
     }
 
-    Walk walk;
+    // On the heap: room for kMaxPolys polygons is over 100 KB.
+    std::unique_ptr<Walk> held(new Walk);
+    Walk&                 walk = *held;
     walk.mirrorMip = mirrorMip;
     walkFrom(walk, root, Xform{});
 
@@ -901,7 +978,10 @@ bool mirrorGeometryDerive(int team, MirrorSurfaceSet& out) {
 
     group(walk, out);
     if (out.count == 0) {
-        out.refusal = "mirror polygons were found but none formed a measurable surface";
+        out.refusal = out.notGlass
+                          ? "every group of polygons that binds mirror.mip is bodywork or trim, "
+                            "not a glass"
+                          : "mirror polygons were found but none formed a measurable surface";
         return false;
     }
     out.cockpit = cockpit;
@@ -910,26 +990,23 @@ bool mirrorGeometryDerive(int team, MirrorSurfaceSet& out) {
 }
 
 uintptr_t mirrorGeometryCockpit(int team) {
-    if (team < 0 || team >= 50) return 0;
-    uintptr_t records = rebase(kRetailTeamRecords);
-    if (!records) return 0;
+    uintptr_t record = carTeamRecord(team);
+    if (!record) return 0;
     uint32_t cockpit = 0;
-    if (!readWord(records + static_cast<uintptr_t>(kTeamRecordBytes) * team +
-                      kCockpitHandleOffset,
-                  cockpit))
-        return 0;
+    if (!readWord(record + kCockpitHandleOffset, cockpit)) return 0;
     return plausiblePointer(cockpit) ? cockpit : 0;
 }
 
 void mirrorGeometryReport(int team, const MirrorSurfaceSet& set) {
     if (!set.derived) {
-        logf("mirror geometry: team %d NOT derived -- %s%s%s%s. The hardcoded glasses stay in use.",
+        logf("mirror geometry: team %d NOT derived -- %s%s%s%s. The car shows GPL's own mirror.",
              team, set.refusal ? set.refusal : "no reason was recorded",
              set.refusalNode[0] ? " (" : "", set.refusalNode, set.refusalNode[0] ? ")" : "");
         return;
     }
-    logf("mirror geometry: team %d has %d mirror surface%s, read out of the loaded model", team,
-         set.count, set.count == 1 ? "" : "s");
+    logf("mirror geometry: team %d has %d mirror surface%s, read out of the loaded model%s", team,
+         set.count, set.count == 1 ? "" : "s",
+         set.notGlass ? ", and mirror.mip on bodywork or trim that is not a glass" : "");
     if (set.innerPoses)
         logf("  %d pose%s below the car's placement stepped over and left out of the glasses: "
              "translation %+.4f %+.4f %+.4f, angles %+.4f %+.4f %+.4f rad",

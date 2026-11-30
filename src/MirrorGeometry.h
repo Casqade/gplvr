@@ -2,12 +2,10 @@
 
 // MIRROR GEOMETRY, READ OUT OF THE CAR THE GAME ACTUALLY LOADED.
 //
-// Stereo.cpp's kPaneGeometry is a hardcoded table of seven 1967 cars holding ONE glass each,
-// with the second synthesised by negating Y. That cannot express a car with one mirror, three
-// mirrors, or a pair that is not symmetric, and the GPL 2020 demo ships all three: cars18/c03
-// has a single glass, c07 (a Ferrari 330P4) has two wing mirrors and one on the ceiling
-// centreline, and c09's pair is 8 cm apart fore-and-aft. The table is now only what a car gets
-// when this walk refuses it.
+// Cars have one mirror, three, or a pair that is not symmetric, and the GPL 2020 demo ships all
+// three: cars18/c03 has a single glass, c07 (a Ferrari 330P4) has two wing mirrors and one on the
+// ceiling centreline, and c09's pair is 8 cm apart fore-and-aft. A car this walk refuses shows
+// GPL's own mirror (mirrorMode -1).
 //
 // GPL itself has no concept of a mirror surface: gpl_carsetLoadMirrorMip (0x406620) acquires ONE
 // mirror.mip for the whole car set and one astern camera, and every mirror in the game is just
@@ -34,13 +32,12 @@ constexpr int kMaxMirrorPolysPerSurface = 48;
 constexpr int kMaxMirrorOutline = 64;
 
 struct MirrorSurface {
-    // Car axes, metres: X forward, Y left, Z up, origin at the cockpit node's own frame -- the
-    // same frame kPaneGeometry's rows are quoted in.
+    // Car axes, metres: X forward, Y left, Z up, origin at the cockpit node's own frame.
     float centre[3];
 
     // Unit plane normal, SIGN UNRESOLVED. Polygon winding is not consistent even across the
-    // stock cars -- the Ferrari's and Eagle's -Y glass winds opposite to the rest, and the
-    // hardcoded table silently baked in a hand-corrected sign -- so the caller orients it:
+    // stock cars -- the Ferrari's and Eagle's -Y glass winds opposite to the rest -- so the
+    // caller orients it:
     //     if (n . (eye - centre) < 0) negate.
     // That is also the right thing per eye, which is the other reason not to settle it here.
     float normal[3];
@@ -106,6 +103,10 @@ struct MirrorSurfaceSet {
     // old one shows two reflections on one glass.
     bool        polysUsable = false;
     const char* polyRefusal = nullptr;
+
+    // Groups of mirror.mip polygons that are not a glass (bodywork, trim) and were left out, with
+    // their authored UVs untouched.
+    int notGlass = 0;
 };
 
 // Walk the loaded team model and return its mirror surfaces, outermost first by |Y| so the two

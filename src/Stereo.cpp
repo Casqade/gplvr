@@ -1,5 +1,6 @@
 #include "Stereo.h"
 
+#include "CarTeam.h"
 #include "DataRebase.h"
 #include "FlatFrames.h"
 #include "FrameBudget.h"
@@ -60,11 +61,11 @@ namespace {
 constexpr float kMirrorMountHeight = 0.35f;
 
 // The viewed car's team. gpl_simFrameSetup latches the viewed car's car+784 into
-// gpl_viewCarDriverIndex every frame (-1 without one); gpl_driverGetTeamIndex turns it into
-// the team index. That function reads a 147-byte driver record through sub_46EFE0, which
-// returns NULL for an empty slot and is then dereferenced -- so the record's two presence
-// bytes are tested first, the same test sub_46EFE0 makes. Driver slots run 0..31
-// (sub_46B990: 1544 bytes each up to the driver records).
+// gpl_viewCarDriverIndex every frame (-1 without one); CarTeam.h turns it into the team index.
+// Both of its routes read a 147-byte driver record through sub_46EFE0, which returns NULL for an
+// empty slot and is then dereferenced -- so the record's two presence bytes are tested first, the
+// same test sub_46EFE0 makes. Driver slots run 0..31 (sub_46B990: 1544 bytes each up to the
+// driver records).
 constexpr uintptr_t     kViewCarDriverIndex = 0x00776144;
 // The view's camera mode, latched beside it (Interpolation.cpp's kViewCameraMode); 1..3 are the
 // cockpit.
@@ -72,10 +73,6 @@ constexpr uintptr_t     kViewCameraMode = 0x00776164;
 constexpr uintptr_t     kDriverRecords = 0x006CB4F8;
 constexpr int           kDriverRecordSize = 147;
 constexpr int           kDriverSlots = 32;
-constexpr uintptr_t     kDriverGetTeamIndex = 0x00985AA6;
-constexpr unsigned char kDriverGetTeamIndexCode[18] = {0xFF, 0x74, 0x24, 0x04, 0xE8, 0x31,
-                                                       0x95, 0xAE, 0xFF, 0x50, 0xE8, 0x0A,
-                                                       0xFB, 0xFF, 0xFF, 0x59, 0x59, 0xC3};
 
 struct Entries {
     // The rasterizer entries are held as their GLOBALS, not as resolved pointers. The
@@ -183,6 +180,10 @@ struct State {
     // out per eye by MirrorShared, every glass's UVs on its part of it.
     bool sharedView = false;
 
+    // mirrorMode kMirrorVanilla has put the car's authored UVs back and dropped the panes. Cleared
+    // when another mode is chosen, which derives the viewed car's glasses again.
+    bool vanillaApplied = false;
+
     // Set around the mirror-only sceneRender.
     bool mirrorOnly = false;
 
@@ -209,14 +210,10 @@ struct State {
 
     // The viewed car's team, asked only when the driver index changes.
     int         paneDriver = -1000;
-    // The team gpl_driverGetTeamIndex reported for paneDriver (negative when it could not be
-    // read), and that team's cockpit node when the glasses were last derived (0: not loaded).
+    // The team CarTeam reported for paneDriver (negative when it could not be read), and that
+    // team's cockpit node when the glasses were last derived (0: not loaded).
     int         paneReportedTeam = -1000;
     uintptr_t   paneCockpit = 0;
-    int         paneTeam = kTeamLotus;
-    const char* paneTeamFallback = nullptr;
-    bool        teamCodeChecked = false;
-    bool        teamCodeMatches = false;
     bool        paneDriverRefusedSaid = false;
     bool        paneGeometryReported = false;
 
@@ -497,30 +494,34 @@ void reportPanes(const char* reason) {
     logf("mirror: %s", reason);
 }
 
+// GPL'S OWN MIRROR (kMirrorVanilla, or a car whose glasses were not derived): no pane, no shared
+// view, nothing to aim. `chosen` is the mode, which also puts the derived car's authored UVs back
+// and forgets the car, so the next mode that wants the glasses derives them again.
+void useGplMirror(bool chosen) {
+    State& s = g_state;
+    s.sharedView = false;
+    mirrorSharedOff();
+    mirrorConfigSetGlasses(nullptr, nullptr, 0);
+    if (!chosen || s.vanillaApplied) return;
+    s.vanillaApplied = true;
+    mirrorUvRelease();
+    releasePanes();
+    s.paneDriver = -1000;
+}
+
 // Where each pane's reflection lands in mirror.mip. Every glass is given a disjoint region of it
-// by MirrorUv, which moved that glass's own UVs there; a car it refused falls back to the two
-// halves, which is the layout every stock glass was authored for.
+// by MirrorUv, which moved that glass's own UVs there. 0 when MirrorUv refused the car: it then
+// shows GPL's own mirror.
 int planePanes(int mipWidth, int mipHeight, MirrorTextureRect rect[kMaxMirrorSurfaces]) {
     int regions = mirrorUvCount();
-    if (g_state.sharedView && regions > 0) {
+    if (regions < 1) return 0;
+    if (g_state.sharedView) {
         rect[0] = MirrorTextureRect{0, 0, mipWidth, mipHeight};
         return 1;
     }
-    if (regions > 0) {
-        bool usable = true;
-        for (int i = 0; i < regions && usable; ++i) usable = mirrorUvRect(i, rect[i]);
-        if (usable) return regions;
-    }
-
-    // [0] is the +Y (left) glass in the right half, [1] the -Y (right) glass at x = 0.
-    int half = mipWidth / 2;
-    for (int i = 0; i < 2; ++i) {
-        rect[i].x = i == 0 ? half : 0;
-        rect[i].y = 0;
-        rect[i].w = half;
-        rect[i].h = mipHeight;
-    }
-    return 2;
+    for (int i = 0; i < regions; ++i)
+        if (!mirrorUvRect(i, rect[i])) return 0;
+    return regions;
 }
 
 void publishPaneGlasses();
@@ -544,7 +545,10 @@ bool ensurePanes(void* mirrorCamera) {
 
     MirrorTextureRect rect[kMaxMirrorSurfaces] = {};
     int               count = planePanes(mipWidth, mipHeight, rect);
-    if (count < 1) return false;
+    if (count < 1) {
+        releasePanes();
+        return false;
+    }
 
     bool same = s.paneCount == count && s.paneSource == s.sourceSurface &&
                 s.paneMipWidth == mipWidth && s.paneMipHeight == mipHeight;
@@ -1004,42 +1008,35 @@ bool ensurePolyGate() {
     return true;
 }
 
-// No C++ objects in here, so structured exception handling is allowed. -2 if it faulted.
-int callDriverGetTeamIndex(int driver) {
-    __try {
-        return reinterpret_cast<int(__cdecl*)(int)>(kDriverGetTeamIndex)(driver);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return -2;
-    }
-}
-
-// The viewed car's glass geometry. Lotus when the team cannot be read, with the reason in
-// paneTeamFallback. The team is asked for every frame; `changed` is set when the driver, its
-// team (the player picking another car keeps the driver index), that team's cockpit node (a
-// model loaded or reloaded) or the car set changed. Each change also selects the car's mirror
-// aim (MirrorConfig); without a viewed car the last car's aim stays.
-//
-// The derived surfaces, the two glasses the pair of panes is aimed from when they share one
-// mirror.mip, and the one glass per surface they are aimed from when each has a texture.
+// THE VIEWED CAR'S GLASSES, READ OUT OF ITS MODEL (MirrorGeometry.h). The team is asked for every
+// frame; it is walked again when the driver, its team (the player picking another car keeps the
+// driver index), that team's cockpit node (a model loaded or reloaded) or the car set changes.
+// Each change also selects the car's mirror aim (MirrorConfig); without a viewed car the last
+// car's aim stays. A car whose glasses are not derived, or cannot each be given a region of
+// mirror.mip, shows GPL's own mirror.
 MirrorSurfaceSet g_derivedSet;
-// The team the set above was walked for, which is the REPORTED team and not the clamped one a
-// car outside the 1967 table falls back to. Kept so a model reload can be noticed: it moves the
+// The team the set above was walked for. Kept so a model reload can be noticed: it moves the
 // cockpit node, and with it every polygon address MirrorUv has rewritten.
 int              g_derivedTeam = -1;
-// The left/right pair, for a car whose glasses were derived but could not each be given a region:
-// it is then drawn with the two halves of mirror.mip, so it has exactly two panes to aim.
-PaneGeometry     g_derivedGlass[2];
-// One glass per derived surface, nothing synthesised: one pane each, in its own region.
-PaneGeometry     g_surfaceGlass[kMaxMirrorSurfaces];
 bool             g_derivedActive = false;
 
-// Pick the surface for each side. Sorted outermost first, so the first with a positive Y is the
-// left glass and the first with a negative Y the right.
+// One derived glass as the panes aim it, in car axes (X forward, Y left, Z up, metres), with the
+// normal's sign unresolved (MirrorSurface::normal).
+struct PaneGeometry {
+    const char* label;
+    float       centre[3];
+    float       normal[3];
+    float       halfWidth;   // across the car
+    float       halfHeight;  // vertically
+};
+// One per derived surface: one pane each, in its own region.
+PaneGeometry g_surfaceGlass[kMaxMirrorSurfaces];
+
 void buildDerivedGlasses() {
     for (int i = 0; i < g_derivedSet.count && i < kMaxMirrorSurfaces; ++i) {
         const MirrorSurface& source = g_derivedSet.surface[i];
         PaneGeometry&        g = g_surfaceGlass[i];
-        g.team = source.label;
+        g.label = source.label;
         for (int axis = 0; axis < 3; ++axis) {
             g.centre[axis] = source.centre[axis];
             g.normal[axis] = source.normal[axis];
@@ -1047,69 +1044,28 @@ void buildDerivedGlasses() {
         g.halfWidth = source.halfWidth;
         g.halfHeight = source.halfHeight;
     }
-
-    const MirrorSurface* chosen[2] = {nullptr, nullptr};
-    for (int i = 0; i < g_derivedSet.count; ++i) {
-        const MirrorSurface& s = g_derivedSet.surface[i];
-        int side = s.centre[1] >= 0.0f ? 0 : 1;
-        if (!chosen[side]) chosen[side] = &s;
-    }
-
-    // A single-mirror car, or three with both wings on one side of the sort. The missing side
-    // falls back to the Y mirror of the one there is -- the same assumption the table makes,
-    // now applied to a glass that is at least in the right place.
-    for (int side = 0; side < 2; ++side) {
-        const MirrorSurface* source = chosen[side] ? chosen[side] : chosen[1 - side];
-        if (!source) continue;
-        float flip = chosen[side] ? 1.0f : -1.0f;
-        PaneGeometry& g = g_derivedGlass[side];
-        g.team = source->label;
-        g.centre[0] = source->centre[0];
-        g.centre[1] = flip * source->centre[1];
-        g.centre[2] = source->centre[2];
-        g.normal[0] = source->normal[0];
-        g.normal[1] = flip * source->normal[1];
-        g.normal[2] = source->normal[2];
-        g.halfWidth = source->halfWidth;
-        g.halfHeight = source->halfHeight;
-    }
 }
 
-// The glass a pane is aimed from: the surface's own when each glass has a region, the left/right
-// pair when the two halves are in use, the table row when nothing was derived. In table mode
-// both sides get the same row and aimPane negates Y for side 1; in derived mode each pane
-// already holds its own glass and nothing is negated.
-//
-// g_derivedGlass HAS TWO ENTRIES, so a pane past 1 must never read it: the regions path has one
-// pane per surface, and a third pane once read past its end and aimed the 330P4's centre mirror
-// with the left wing's geometry.
-const PaneGeometry& paneGlass(const PaneGeometry& table, int pane) {
-    if (pane < 0) return table;
-    if (mirrorUvCount() > 0) return g_surfaceGlass[pane < kMaxMirrorSurfaces ? pane : 0];
-    if (!g_derivedActive) return table;
-    return g_derivedGlass[pane < 2 ? pane : 0];
+const PaneGeometry& paneGlass(int pane) {
+    return g_surfaceGlass[pane >= 0 && pane < kMaxMirrorSurfaces ? pane : 0];
 }
 
 static_assert(kMaxMirrorGlasses == kMaxMirrorSurfaces,
               "MirrorConfig keeps a name per pane, so it needs room for every surface");
 
 // NAMES FOR THE GLASSES THE PANES ARE DRAWN FOR, which is what each glass's aim is keyed on in
-// gplvr_mirrors.ini. A pane per surface takes the surface's own label, numbered from the second
-// of a kind; the two shared halves are the left and right glass whichever path drew them, so a
-// car aimed with one keeps its aim with the other.
+// gplvr_mirrors.ini: the surface's own label, numbered from the second of a kind. The shared view
+// has one pane and still a glass, and an aim, per surface.
 void publishPaneGlasses() {
-    const State& s = g_state;
-    const char*  labels[kMaxMirrorGlasses] = {};
-    char         names[kMaxMirrorGlasses][kMirrorGlassNameBytes] = {};
-    const char*  pointers[kMaxMirrorGlasses] = {};
-    int          sides[kMaxMirrorGlasses] = {};
-    bool         perSurface = mirrorUvCount() > 0;
-    // The shared view has one pane and still a glass, and an aim, per surface.
-    int          glasses = perSurface ? mirrorUvCount() : s.paneCount;
-    int          count = glasses < kMaxMirrorGlasses ? glasses : kMaxMirrorGlasses;
+    const char* labels[kMaxMirrorGlasses] = {};
+    char        names[kMaxMirrorGlasses][kMirrorGlassNameBytes] = {};
+    const char* pointers[kMaxMirrorGlasses] = {};
+    int         sides[kMaxMirrorGlasses] = {};
+    int         glasses = mirrorUvCount();
+    int         count = glasses < kMaxMirrorGlasses ? glasses : kMaxMirrorGlasses;
 
     for (int i = 0; i < count; ++i) {
-        labels[i] = perSurface ? g_surfaceGlass[i].team : (i == 0 ? "left" : "right");
+        labels[i] = g_surfaceGlass[i].label;
         if (!labels[i] || !labels[i][0]) labels[i] = "glass";
         int same = 1;
         for (int j = 0; j < i; ++j)
@@ -1127,32 +1083,21 @@ void publishPaneGlasses() {
 }
 
 // The viewed car's driver index and its team, for the mirror glasses and the cockpit camera.
-// `team` is what gpl_driverGetTeamIndex returned, or -1 when it was not asked; `fallback` says why
-// the team cannot be used as a 1967 team, null when it can. False when the driver index itself
-// cannot be placed in this image.
+// `team` is what carTeamOfDriver returned, or -1 when it was not asked; `fallback` says why there
+// is no team, null when there is one. False when the driver index itself cannot be placed in this
+// image.
 bool viewedTeam(int& driver, int& team, const char*& fallback) {
-    State& s = g_state;
     driver = -1;
     team = -1;
     fallback = nullptr;
     // Through rebase: nothing about the value read says whether it is a driver index. On the
     // plain link this global is 8 lower and the read returned a float -- around 61.8, moving
-    // every frame -- so the team lookup refused for every car and the Lotus glasses stood in,
-    // 7650 times in one session.
+    // every frame -- so the team lookup refused for every car, 7650 times in one session.
     uintptr_t driverAt = rebase(kViewCarDriverIndex);
     if (!driverAt) return false;
     driver = *reinterpret_cast<const int*>(driverAt);
 
-    if (!s.teamCodeChecked) {
-        s.teamCodeChecked = true;
-        s.teamCodeMatches = std::memcmp(reinterpret_cast<const void*>(kDriverGetTeamIndex),
-                                        kDriverGetTeamIndexCode,
-                                        sizeof(kDriverGetTeamIndexCode)) == 0;
-    }
-
-    if (!s.teamCodeMatches) {
-        fallback = "gpl_driverGetTeamIndex (0x985AA6) does not hold the expected code";
-    } else if (driver < 0 || driver >= kDriverSlots) {
+    if (driver < 0 || driver >= kDriverSlots) {
         fallback = "there is no viewed car";
     } else if (!rebase(kDriverRecords)) {
         fallback = "the driver records cannot be placed in this image";
@@ -1162,9 +1107,7 @@ bool viewedTeam(int& driver, int& team, const char*& fallback) {
         if (!record[0] && !record[1]) {
             fallback = "the viewed car's driver record is empty";
         } else {
-            team = callDriverGetTeamIndex(driver);
-            if (team < 0 || team >= kTeamCount)
-                fallback = "the team index is outside the 1967 table (another carset?)";
+            team = carTeamOfDriver(driver, fallback);
         }
     }
     return true;
@@ -1201,6 +1144,15 @@ void applyCameraOffset(const float car[9], const float levelled[9], VrEye eyes[2
     if (viewedTeam(driver, team, fallback) && driver >= 0 && driver < kDriverSlots)
         cameraConfigViewedTeam(team, fallback);
 
+    // The car's own scale, about the seat: each eye's offset from the recentre pose is tracked
+    // metres already divided by vrWorldScale (VrCamera.cpp trackedToWorld), and is divided by this
+    // as well, so the head moves less through a bigger cockpit and the eyes sit closer together
+    // in it. Before the camera offset, which is a place in the car and not head movement.
+    float scale = cameraConfigValue(kCameraScale);
+    if (scale > 0.0f && scale != 1.0f)
+        for (int eye = 0; eye < 2; ++eye)
+            for (int axis = 0; axis < 3; ++axis) eyes[eye].offset[axis] /= scale;
+
     float local[3];
     if (!cameraConfigOffset(local)) return;
     float world[3];
@@ -1213,9 +1165,9 @@ void applyCameraOffset(const float car[9], const float levelled[9], VrEye eyes[2
     }
 }
 
-const PaneGeometry& viewedCarGlass(bool& changed) {
+// Walks the viewed car's model again when it changed (see g_derivedSet); true when it did.
+bool viewedCarDerive() {
     State& s = g_state;
-    changed = false;
     if (mirrorConfigCarSetChanged()) s.paneDriver = -1000;
 
     int         driver = -1;
@@ -1225,10 +1177,11 @@ const PaneGeometry& viewedCarGlass(bool& changed) {
         if (!s.paneDriverRefusedSaid) {
             s.paneDriverRefusedSaid = true;
             logf("mirror: the viewed car's driver index %08X cannot be placed in this image "
-                 "(deltas %s), so every car gets the Lotus glasses",
+                 "(deltas %s), so no car's glasses are derived and every car shows GPL's own "
+                 "mirror",
                  static_cast<unsigned>(kViewCarDriverIndex), rebaseSummary());
         }
-        return kPaneGeometry[s.paneTeam];
+        return false;
     }
 
     // THE SAME DRIVER IS NOT THE SAME CAR, AND THE SAME CAR IS NOT THE SAME MODEL. Picking
@@ -1238,7 +1191,7 @@ const PaneGeometry& viewedCarGlass(bool& changed) {
     // old one pointing at freed memory. One dword a frame says so, and the walk is redone.
     uintptr_t cockpit = team >= 0 ? mirrorGeometryCockpit(team) : 0;
     if (driver == s.paneDriver && team == s.paneReportedTeam && cockpit == s.paneCockpit)
-        return kPaneGeometry[s.paneTeam];
+        return false;
     if (driver == s.paneDriver && team != s.paneReportedTeam)
         logf("mirror: driver %d's team changed %d -> %d -- another car was picked, so its glasses "
              "and aim are taken",
@@ -1251,22 +1204,14 @@ const PaneGeometry& viewedCarGlass(bool& changed) {
     s.paneDriver = driver;
     s.paneReportedTeam = team;
     s.paneCockpit = cockpit;
-    changed = true;
 
     if (driver >= 0 && driver < kDriverSlots) mirrorConfigViewedTeam(team, fallback);
-
-    s.paneTeam = fallback ? kTeamLotus : team;
-    s.paneTeamFallback = fallback;
     if (fallback)
-        logf("mirror: driver %d -> team index %d: %s -- using the Lotus glasses", driver, team,
+        logf("mirror: driver %d -> team index %d: %s -- GPL's own mirror", driver, team,
              fallback);
 
-    // THE GLASSES THE CAR ACTUALLY HAS, when the model will say.
-    //
-    // The team index is still what names the ini section and what the table falls back to, but
-    // it is NOT what decides the geometry any more. Note this runs on the REPORTED team, not on
-    // the clamped one: a car outside the 1967 table has a model of its own to read even though
-    // it has no row.
+    // THE GLASSES THE CAR ACTUALLY HAS, read out of its model; the team index names the ini
+    // section and finds the model.
     //
     // The authored UVs go back BEFORE the model is read. The derive takes each glass's UV span
     // from the polygons, and a model that stayed loaded since the last derive (a loaded replay
@@ -1288,7 +1233,7 @@ const PaneGeometry& viewedCarGlass(bool& changed) {
     // out, and the UVs of the car before it are put back either way.
     mirrorUvSetSurfaces(team, g_derivedActive ? &g_derivedSet : nullptr);
     releasePanes();
-    return kPaneGeometry[s.paneTeam];
+    return true;
 }
 
 }  // namespace
@@ -1697,22 +1642,18 @@ void paneCameraNear(void* camera, float nearZ) {
     bytes[kCameraDirty] = 1;
 }
 
-// One glass in car axes as the panes aim it. THE Y FLIP IS THE TABLE'S, NOT THE CAR'S:
-// kPaneGeometry holds one glass and synthesises the other by negating Y, which is false for any
-// car whose mirrors are not symmetric and cannot express one on the centreline at all. A derived
-// glass already carries its own Y, so only the driver's yaw keeps a side.
-MirrorGlass mirrorGlassOf(const PaneGeometry& glass, int side) {
-    float       geomSign = g_derivedActive || side == 0 ? 1.0f : -1.0f;
-    MirrorGlass out = {{glass.centre[0], geomSign * glass.centre[1], glass.centre[2]},
-                       {glass.normal[0], geomSign * glass.normal[1], glass.normal[2]},
+// One glass in car axes as the panes aim it.
+MirrorGlass mirrorGlassOf(const PaneGeometry& glass) {
+    MirrorGlass out = {{glass.centre[0], glass.centre[1], glass.centre[2]},
+                       {glass.normal[0], glass.normal[1], glass.normal[2]},
                        glass.halfWidth,
                        glass.halfHeight};
     return out;
 }
 
 // Aims p[43..83] as the reflection in one glass of `eye` (world), with the driver's aim of THIS
-// glass from gplvr_mirrors.ini. `side` 0 is the +Y glass, 1 the -Y glass, in eye pass `pass`.
-// Starts from the stock view every time, so aims never compound.
+// glass from gplvr_mirrors.ini. `side` is the glass's index, its pane's and its aim's, in eye
+// pass `pass`. Starts from the stock view every time, so aims never compound.
 void aimPane(SceneParams* params, const MirrorStock& stock, const PaneFrame& frame,
              const PaneGeometry& glass, int side, int pass, const float eye[3], void* camera,
              PaneAim& aim) {
@@ -1728,7 +1669,7 @@ void aimPane(SceneParams* params, const MirrorStock& stock, const PaneFrame& fra
     mirrorOwnCarFrameSet(frame.origin, frame.R);
     float e[3];
     worldToLocal(frame, eye, e);
-    MirrorGlass     mirror = mirrorGlassOf(glass, side);
+    MirrorGlass     mirror = mirrorGlassOf(glass);
     MirrorAim       glassAim = mirrorAimFor(side);
     MirrorGlassView view;
     bool            made = mirrorGlassView(mirror, glassAim, e, view);
@@ -1783,7 +1724,7 @@ void planShared(const PaneFrame& frame, const float seat[3]) {
     MirrorGlass glasses[kMaxMirrorSurfaces];
     MirrorAim   aims[kMaxMirrorSurfaces];
     for (int i = 0; i < count; ++i) {
-        glasses[i] = mirrorGlassOf(g_surfaceGlass[i], i);
+        glasses[i] = mirrorGlassOf(g_surfaceGlass[i]);
         aims[i] = mirrorAimFor(i);
     }
     float e[3];
@@ -1815,15 +1756,13 @@ void aimShared(SceneParams* params, const MirrorStock& stock, const PaneFrame& f
 constexpr float kPaneFrustumDiagonal = 1.8f;
 constexpr float kPaneViewMargin = 0.26f;  // 15 degrees
 
-// Whether glass `side` can show in the view of an eye at `eye` (world) looking along the first
-// column of `orientation`, with full horizontal field `fov`: the glass's bounding sphere against
-// the eye's cone. As aimPane places it.
-bool paneInView(const PaneFrame& frame, const PaneGeometry& glass, int side, const float eye[3],
+// Whether `glass` can show in the view of an eye at `eye` (world) looking along the first column
+// of `orientation`, with full horizontal field `fov`: the glass's bounding sphere against the
+// eye's cone. As aimPane places it.
+bool paneInView(const PaneFrame& frame, const PaneGeometry& glass, const float eye[3],
                 const float orientation[9], float fov) {
-    float sign = side == 0 ? 1.0f : -1.0f;
-    float geomSign = g_derivedActive ? 1.0f : sign;
-    float c[3] = {glass.centre[0], geomSign * glass.centre[1], glass.centre[2]};
-    float e[3];
+    const float* c = glass.centre;
+    float        e[3];
     worldToLocal(frame, eye, e);
     float t[3] = {c[0] - e[0], c[1] - e[1], c[2] - e[2]};
     float distance = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
@@ -1843,11 +1782,11 @@ bool paneInView(const PaneFrame& frame, const PaneGeometry& glass, int side, con
     return std::acos(cosine) - std::asin(radius / distance) < half + kPaneViewMargin;
 }
 
-// When the team changes, or the first time: the glass data in use and whether the derived
-// car frame is believable. The seat eye in car axes is the check report 41 T1 asks for.
-void reportPaneGeometry(const PaneGeometry& glass, const PaneFrame& frame,
-                        const MirrorStock& stock, const float viewOrientation[9],
-                        const float seat[3]) {
+// When the team changes, or the first time: whether the derived car frame is believable (the
+// glasses themselves are in the `mirror geometry:` lines). The seat eye in car axes is the check
+// report 41 T1 asks for.
+void reportPaneGeometry(const PaneFrame& frame, const MirrorStock& stock,
+                        const float viewOrientation[9], const float seat[3]) {
     float seatLocal[3];
     worldToLocal(frame, seat, seatLocal);
     float ox = stock.eye[0] - frame.origin[0];
@@ -1859,18 +1798,13 @@ void reportPaneGeometry(const PaneGeometry& glass, const PaneFrame& frame,
                frame.R[8] * viewOrientation[8];
     forward = forward > 1.0f ? 1.0f : (forward < -1.0f ? -1.0f : forward);
     up = up > 1.0f ? 1.0f : (up < -1.0f ? -1.0f : up);
-    logf("mirror: %s glasses (driver %d%s) -- +Y glass centre %+.3f %+.3f %+.3f, normal "
-         "%+.3f %+.3f %+.3f, half-size %.4f x %.4f m; the -Y glass is its Y mirror. Car "
-         "origin = stock mirror eye less %.2f m along the car's up axis (%.3f m from it). "
-         "The seat eye is at %+.3f %+.3f %+.3f in car axes (expect roughly 0..0.1, 0, "
-         "0.55..0.65). The car frame's forward and up axes are %.1f and %.1f deg from the "
-         "cockpit view's, which carry the head lean.",
-         glass.team, g_state.paneDriver,
-         g_state.paneTeamFallback ? ", FALLBACK" : "", glass.centre[0], glass.centre[1],
-         glass.centre[2], glass.normal[0], glass.normal[1], glass.normal[2],
-         glass.halfWidth, glass.halfHeight, kMirrorMountHeight,
-         std::sqrt(ox * ox + oy * oy + oz * oz), seatLocal[0], seatLocal[1], seatLocal[2],
-         std::acos(forward) * 57.2957795f, std::acos(up) * 57.2957795f);
+    logf("mirror: driver %d's car frame -- origin = stock mirror eye less %.2f m along the car's "
+         "up axis (%.3f m from it). The seat eye is at %+.3f %+.3f %+.3f in car axes (expect "
+         "roughly 0..0.1, 0, 0.55..0.65). The car frame's forward and up axes are %.1f and %.1f "
+         "deg from the cockpit view's, which carry the head lean.",
+         g_state.paneDriver, kMirrorMountHeight, std::sqrt(ox * ox + oy * oy + oz * oz),
+         seatLocal[0], seatLocal[1], seatLocal[2], std::acos(forward) * 57.2957795f,
+         std::acos(up) * 57.2957795f);
 }
 
 // Every glass's aim from one viewpoint, at most every two seconds and only after the
@@ -2061,9 +1995,8 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
 
     // The mirror panes, when every piece they depend on is in place. Otherwise the mirror is
     // GPL's own single image, unaimed, and the reason is logged when it changes.
-    bool                panes = false;
-    PaneFrame           paneFrame = {};
-    const PaneGeometry* glass = nullptr;
+    bool      panes = false;
+    PaneFrame paneFrame = {};
     if (savedMirror && stereoMirrorOn()) {
         if (!(params->mirrorFlags & 1u)) {
             reportPanes("GPL renders the mirror straight into mirror.mip, so there are no "
@@ -2075,31 +2008,48 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
                         "cannot be moved -- one stock image");
         } else if (!ensurePolyGate()) {
             reportPanes("the polyDraw gate could not be installed -- one stock image");
+        } else if (mirrorVanilla()) {
+            useGplMirror(true);
+            reportPanes("mirrorMode -1 (Vanilla): GPL's own mirror camera and the car's own UVs, "
+                        "rendered once -- one stock image");
         } else {
+            g_state.vanillaApplied = false;
             // THE CAR FIRST, THE PANES AFTER IT. A change of car releases the previous car's
             // mirror textures, and a pane built before that would be holding a bitmap handle
             // belonging to a mip that has just been freed -- which the copy-out would then
             // write through. ensurePanes rebuilds whenever the rects or the destinations move,
             // so asking about the car first costs nothing and closes that window. The shared
             // view's regions go to MirrorUv before ensurePanes applies them.
-            bool teamChanged = false;
-            glass = &viewedCarGlass(teamChanged);
+            bool teamChanged = viewedCarDerive();
             paneFrameFromStock(mirrorStock, paneFrame);
             float seat[3] = {savedX, savedY, savedZ};
-            planShared(paneFrame, seat);
-            if (!ensurePanes(savedMirror)) {
+            if (g_derivedActive) {
+                planShared(paneFrame, seat);
+                panes = ensurePanes(savedMirror);
+            }
+            if (!g_derivedActive) {
+                useGplMirror(false);
+                reportPanes("the viewed car's glasses were not derived from its model (the "
+                            "`mirror geometry:` line says why) -- GPL's own mirror, as with "
+                            "mirrorMode -1");
+            } else if (!panes && mirrorUvCount() == 0) {
+                useGplMirror(false);
+                reportPanes("the viewed car's glasses could not each be given a region of "
+                            "mirror.mip (the `mirror uv:` lines say why) -- GPL's own mirror, as "
+                            "with mirrorMode -1");
+            } else if (!panes) {
+                // Given up for good, GPL's picture goes back onto the UVs it was authored for.
+                if (g_state.panesGaveUp) mirrorUvRelease();
+                useGplMirror(false);
                 reportPanes("the pane cameras are not built -- one stock image");
-                glass = nullptr;
             } else {
-                panes = true;
-                // MirrorUv refusing the regions leaves the two halves, which are aimed per glass.
-                if (mirrorUvCount() == 0 || g_state.paneCount != 1) g_state.sharedView = false;
+                if (g_state.paneCount != 1) g_state.sharedView = false;
                 reportPanes(g_state.sharedView
                                 ? "every glass reads its part of one shared view (mirrorMode)"
                                 : "each glass renders its own reflection");
                 if (teamChanged || !g_state.paneGeometryReported) {
                     g_state.paneGeometryReported = true;
-                    reportPaneGeometry(*glass, paneFrame, mirrorStock, carOrientation, seat);
+                    reportPaneGeometry(paneFrame, mirrorStock, carOrientation, seat);
                 }
             }
         }
@@ -2262,16 +2212,15 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
             if (g_state.sharedView) {
                 bool any = false;
                 for (int i = 0; i < mirrorUvCount() && !any; ++i)
-                    any = paneInView(paneFrame, g_surfaceGlass[i], i, eye, orientation,
+                    any = paneInView(paneFrame, g_surfaceGlass[i], eye, orientation,
                                      vr[pass].coverFov);
                 paneSeen[pass][0] = any;
                 continue;
             }
             for (int surface = 0; surface < g_state.paneCount && surface < kMaxMirrorSurfaces;
                  ++surface)
-                paneSeen[pass][surface] = paneInView(paneFrame, paneGlass(*glass, surface),
-                                                     surface, eye, orientation,
-                                                     vr[pass].coverFov);
+                paneSeen[pass][surface] = paneInView(paneFrame, paneGlass(surface), eye,
+                                                     orientation, vr[pass].coverFov);
         }
     }
 
@@ -2409,7 +2358,7 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
                               g_state.pane[surface].camera, aim[surface]);
                     sharedAimed = true;
                 } else
-                    aimPane(params, mirrorStock, paneFrame, paneGlass(*glass, surface), surface,
+                    aimPane(params, mirrorStock, paneFrame, paneGlass(surface), surface,
                             pass, mirrorFrom, g_state.pane[surface].camera, aim[surface]);
                 params->mirrorCamera = g_state.pane[surface].camera;
                 if (k + 1 >= renderCount) break;

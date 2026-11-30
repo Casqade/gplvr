@@ -72,8 +72,13 @@ void windowEngineModeSize(int& width, int& height);
 // on the frame: x, y, w, h, rows from the top. It is the window's size at the frame's top left,
 // whatever size the frame is.
 bool windowViewSurface(void* surface, int rect[4]);
-// True while that mode is GPL's 640x480 front end.
+// True while that mode is GPL's 640x480 front end: the mode is 640x480 and neither the driving
+// nor the replay screen is GPL's foreground screen. A mod executable that races at 640x480 (RX)
+// is therefore in a world mode while it races.
 bool windowInFrontEnd();
+
+// True while GPL's foreground screen is driving.win or the replay screen, whatever the mode.
+bool windowWorldScreenShown();
 
 // Did the engine just LEAVE a session for the front end? True once per transition, cleared by
 // the asking -- so exactly one caller acts on each edge. Latched where the mode is decided

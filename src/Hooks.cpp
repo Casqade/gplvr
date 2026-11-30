@@ -130,6 +130,9 @@ bool      g_loggedMouseLook = false;
 
 const char* mirrorModeText(int mode) {
     switch (mode) {
+        case kMirrorVanilla:
+            return "vanilla: GPL's own mirror camera and the car's own UVs, rendered once, not "
+                   "aimed: 1 mirror render a frame";
         case kMirrorShared:
             return "one pane every glass shares, rendered from each eye: depth, 2 mirror renders a "
                    "frame";
@@ -682,6 +685,12 @@ void mirrorTweakEnter() {
         logf("mirror: tweak mode not entered -- the VR menu has the mirror; close it first");
         return;
     }
+    if (mirrorVanilla() || mirrorConfigGlassCount() < 1) {
+        logf("mirror: tweak mode not entered -- %s",
+             mirrorVanilla() ? "mirrorMode -1 (Vanilla) is GPL's own mirror, which has no aim"
+                             : "the viewed car has no glasses to aim; it shows GPL's own mirror");
+        return;
+    }
     pribludaTweakExit(" -- mirror tweak mode entered");
     tweakModeEntered(TweakTarget::Mirror);
     g_mirrorTweak.active = true;
@@ -885,7 +894,8 @@ void pollToggle() {
     // The next mirror mode. The pass loop reads mirrorMode every frame and the main world walk
     // redirect is installed whichever way it started, so the modes swap freely.
     if (g_options.vr && hotkeyActionPressed(&g_options.vrMirrorModeKey)) {
-        g_options.mirrorMode = (g_options.mirrorMode + 1) % (kMirrorPerGlass + 1);
+        g_options.mirrorMode =
+            g_options.mirrorMode >= kMirrorPerGlass ? kMirrorVanilla : g_options.mirrorMode + 1;
         logf("mirror: mode %d -- %s", g_options.mirrorMode, mirrorModeText(g_options.mirrorMode));
     }
 
@@ -2507,7 +2517,7 @@ void loadOptions(const char* fileName) {
     char text[64] = {};
 
     g_options.mirrorMode = GetPrivateProfileIntA("gplvr", "mirrorMode", kMirrorPerGlass, path);
-    if (g_options.mirrorMode < kMirrorSharedHeadCentre ||
+    if (g_options.mirrorMode < kMirrorVanilla ||
         g_options.mirrorMode > kMirrorPerGlass)
         g_options.mirrorMode = kMirrorPerGlass;
     g_options.mirrorPlayerCar =

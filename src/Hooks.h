@@ -21,7 +21,9 @@ struct HudPlacement {
 };
 
 // Cheapest first, so a higher value is a better picture, as on every row of the VR menu.
+// kMirrorVanilla is -1 so the values 0..2 an ini already holds keep their meaning.
 enum MirrorMode : int {
+    kMirrorVanilla = -1,
     kMirrorSharedHeadCentre = 0,
     kMirrorShared = 1,
     kMirrorPerGlass = 2,
@@ -82,6 +84,10 @@ struct Options {
     // kMirrorSharedHeadCentre: that one pane rendered once, on the left eye's pass, from the head
     //   centre, and sampled by both eyes -- 1 render, and a reflection with no depth that sits
     //   on the glass.
+    // kMirrorVanilla: GPL's own mirror, rendered once on the left eye's pass with GPL's mirror
+    //   camera, and the car's UVs as the model authored them: no glass is derived, aimed or
+    //   given a region, so it looks as it does in the flat game and does not follow the head.
+    //   Every other mode falls back to this for a car whose glasses could not be derived.
     //
     // A pane per glass from the head centre (perEyeMirror = 0 until 2026-11-03) is not a mode: it
     // costs more renders than kMirrorSharedHeadCentre for the same flat reflection. Turning the
@@ -557,8 +563,7 @@ struct Options {
 
     // THE MIRROR GLASSES ARE NOT AN OPTION. They are read out of the car the game loaded
     // (MirrorGeometry.h), each is given a region of mirror.mip of its own by moving its UVs
-    // (MirrorUv.h), and a car the walk refuses falls back to the hardcoded 1967 table and the two
-    // halves. That was mirrorGeometry and mirrorUvSplit until 2026-10-12; mirrorTextures, a
+    // (MirrorUv.h), and a car the walk refuses shows GPL's own mirror. That was mirrorGeometry and mirrorUvSplit until 2026-10-12; mirrorTextures, a
     // texture per glass, could never work and went with them.
 
     // Where gplvr draws pribluda's overlay in the headset ("Pribluda mode" in the VR menu):
@@ -844,8 +849,12 @@ inline int debugKey(int key) { return g_options.debugKeys ? key : 0; }
 // The things Options::mirrorMode decides: whether each eye renders the mirror from its own
 // viewpoint, whether the glasses share one pane or each has an exact pane of its own, and, with
 // mirrorPlayerCar, whether the panes show the viewed car.
-inline bool mirrorFromEachEye() { return g_options.mirrorMode != kMirrorSharedHeadCentre; }
-inline bool mirrorSharedPane() { return g_options.mirrorMode < kMirrorPerGlass; }
+inline bool mirrorVanilla() { return g_options.mirrorMode == kMirrorVanilla; }
+inline bool mirrorFromEachEye() { return g_options.mirrorMode > kMirrorSharedHeadCentre; }
+inline bool mirrorSharedPane() {
+    return g_options.mirrorMode == kMirrorSharedHeadCentre ||
+           g_options.mirrorMode == kMirrorShared;
+}
 inline bool mirrorExact() { return g_options.mirrorMode == kMirrorPerGlass; }
 inline bool mirrorOwnCar() { return mirrorExact() && g_options.mirrorPlayerCar != 0; }
 

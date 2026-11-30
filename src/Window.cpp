@@ -1,5 +1,6 @@
 #include "Window.h"
 
+#include "DataRebase.h"
 #include "Hooks.h"
 #include "Log.h"
 #include "FlatTarget.h"
@@ -105,6 +106,23 @@ bool readable(const void* address, size_t bytes) {
     if (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) return false;
     auto begin = static_cast<const uint8_t*>(info.BaseAddress);
     return static_cast<const uint8_t*>(address) + bytes <= begin + info.RegionSize;
+}
+
+// A WORLD SCREEN IS UP: gpl_fgCurrentState is driving.win or the replay screen, told apart by
+// their vtables (.rdata, which does not move between links). The mode size cannot say so on
+// every executable: the RX mod's gplcrx.exe never leaves 640x480 for a race (2026-11-30), so a
+// 640x480 mode is the front end only while neither of these is current.
+constexpr uintptr_t kRetailForegroundState = 0x0094D718;
+constexpr uint32_t  kDrivingScreenVtable = 0x00537410;
+constexpr uint32_t  kReplayScreenVtable = 0x005374C8;
+
+bool worldScreenCurrent() {
+    uintptr_t at = rebase(kRetailForegroundState);
+    if (!at || !readable(reinterpret_cast<const void*>(at), sizeof(uint32_t))) return false;
+    uint32_t state = *reinterpret_cast<const uint32_t*>(at);
+    if (!state || !readable(reinterpret_cast<const void*>(state), sizeof(uint32_t))) return false;
+    uint32_t vtable = *reinterpret_cast<const uint32_t*>(state);
+    return vtable == kDrivingScreenVtable || vtable == kReplayScreenVtable;
 }
 
 // roglv2's window proc is two instructions:
@@ -330,11 +348,15 @@ void windowRefreshEngineMode() {
     int height = record[2];
     if (width < 64 || width > 32768 || height < 64 || height > 32768) return;
 
-    bool frontEnd = width == 640 && height == 480;
+    bool menuSize = width == 640 && height == 480;
+    bool frontEnd = menuSize && !worldScreenCurrent();
     if (!g_modeTracked || width != g_modeWidth || height != g_modeHeight ||
         frontEnd != g_frontEnd) {
         logf("window: the engine's mode is %dx%d (%s)", width, height,
-             frontEnd ? "the front end" : "a world mode");
+             frontEnd   ? "the front end"
+             : menuSize ? "a world mode: the driving or replay screen is up at the front end's "
+                          "size, which this executable races at"
+                        : "a world mode");
     }
     // The EDGE into the front end, latched for whoever asks. This is the single place the mode
     // is decided, and three callers reach it, so an edge taken here is taken once however the
@@ -363,6 +385,8 @@ bool windowViewSurface(void* surface, int rect[4]) {
 }
 
 bool windowInFrontEnd() { return g_modeTracked && g_frontEnd; }
+
+bool windowWorldScreenShown() { return worldScreenCurrent(); }
 
 bool windowTakeFrontEndEntered() {
     bool entered = g_frontEndEntered;
@@ -661,6 +685,10 @@ int __cdecl screenBeginThunk(void* mode) {
     g_insideScreenBegin = false;
 
     ++g_modeDepth;
+    // Every push, because which executables push a mode for a race and at what size is what the
+    // 640x480 world mode (worldScreenCurrent) has to be checked against. A handful a session.
+    logf("window: screenBegin %dx%d (%s), mode stack depth %d", width, height,
+         frontEnd ? "the front end's size" : "a world mode", g_modeDepth);
 
     // The tracked mode is NOT set here. This thunk sees pushes and never sees the pops,
     // and a source of truth that is right half the time is worse than one call a frame.

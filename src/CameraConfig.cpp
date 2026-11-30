@@ -19,16 +19,17 @@ constexpr const char kFileHeader[] =
     "; gplvr_camera.ini -- cockpit camera positions, written by gplvr's camera position mode.\r\n"
     "; One section per car: [<car-set folder>/<team folder>], lower case, e.g. [cars67/lotus].\r\n"
     "; In it right, up and forward: metres the driver's eyes are moved from where GPL puts them,\r\n"
-    "; along the car's own axes. To reset a car, delete its section.\r\n"
+    "; along the car's own axes; and scale: vrWorldScale for this car, multiplied into it (above\r\n"
+    "; 1 the cockpit looks bigger). To reset a car, delete its section.\r\n"
     "\r\n";
 
 constexpr int kKeyBytes = 40;
 constexpr int kCarSetBytes = 24;
 
 // The ini's names, and the menu's, in CameraDirection order.
-const char* const kValueName[kCameraDirections] = {"forward", "up", "right"};
-const char* const kDirectionName[kCameraDirections] = {"forward/back", "up/down",
-                                                       "left/right"};
+const char* const kValueName[kCameraDirections] = {"forward", "up", "right", "scale"};
+const char* const kDirectionName[kCameraDirections] = {"forward/back", "up/down", "left/right",
+                                                       "cockpit scale"};
 
 struct Config {
     char     path[MAX_PATH] = {};
@@ -45,10 +46,17 @@ struct Config {
 
 Config g_config;
 
-float clampOffset(float metres) {
-    if (!(metres >= -kCameraMaxOffset)) return -kCameraMaxOffset;
-    if (metres > kCameraMaxOffset) return kCameraMaxOffset;
-    return metres;
+float clampValue(int direction, float value) {
+    float low = direction == kCameraScale ? kCameraMinScale : -kCameraMaxOffset;
+    float high = direction == kCameraScale ? kCameraMaxScale : kCameraMaxOffset;
+    if (!(value >= low)) return direction == kCameraScale ? 1.0f : low;
+    if (value > high) return high;
+    return value;
+}
+
+void setDefaults(float value[kCameraDirections]) {
+    for (int direction = 0; direction < kCameraDirections; ++direction)
+        value[direction] = cameraConfigDefault(direction);
 }
 
 const char* ensurePath() {
@@ -58,20 +66,25 @@ const char* ensurePath() {
 }
 
 void formatOffset(const float value[kCameraDirections], char* out, size_t size) {
-    _snprintf_s(out, size, _TRUNCATE, "right %.3f up %.3f forward %.3f m", value[kCameraRight],
-                value[kCameraUp], value[kCameraForward]);
+    _snprintf_s(out, size, _TRUNCATE, "right %.3f up %.3f forward %.3f m, scale %.3f",
+                value[kCameraRight], value[kCameraUp], value[kCameraForward],
+                value[kCameraScale]);
 }
 
-// The one read of gplvr_camera.ini for the current key. A value that is missing is 0.
+// The one read of gplvr_camera.ini for the current key. A value that is missing is its default.
 void loadKey() {
     Config& c = g_config;
-    for (int direction = 0; direction < kCameraDirections; ++direction) c.file[direction] = 0.0f;
+    setDefaults(c.file);
     if (c.key[0]) {
         const char* path = ensurePath();
         for (int direction = 0; direction < kCameraDirections; ++direction) {
+            char fallback[16] = {};
+            _snprintf_s(fallback, sizeof(fallback), _TRUNCATE, "%.3f",
+                        cameraConfigDefault(direction));
             char text[32] = {};
-            GetPrivateProfileStringA(c.key, kValueName[direction], "0", text, sizeof(text), path);
-            c.file[direction] = clampOffset(static_cast<float>(atof(text)));
+            GetPrivateProfileStringA(c.key, kValueName[direction], fallback, text, sizeof(text),
+                                     path);
+            c.file[direction] = clampValue(direction, static_cast<float>(atof(text)));
         }
     }
     std::memcpy(c.live, c.file, sizeof(c.live));
@@ -96,8 +109,8 @@ void cameraConfigReset() {
     c.carSet[0] = '\0';
     c.key[0] = '\0';
     c.edited = false;
-    for (int direction = 0; direction < kCameraDirections; ++direction)
-        c.file[direction] = c.live[direction] = 0.0f;
+    setDefaults(c.file);
+    setDefaults(c.live);
     ++c.generation;
 }
 
@@ -138,12 +151,12 @@ float cameraConfigValue(int direction) {
     return g_config.live[direction];
 }
 
-bool cameraConfigSetValue(int direction, float metres) {
+bool cameraConfigSetValue(int direction, float value) {
     Config& c = g_config;
     if (direction < 0 || direction >= kCameraDirections) return false;
-    metres = clampOffset(metres);
-    if (metres == c.live[direction]) return false;
-    c.live[direction] = metres;
+    value = clampValue(direction, value);
+    if (value == c.live[direction]) return false;
+    c.live[direction] = value;
     // Edited while it differs from the file, so a discard that puts every value back by hand
     // leaves nothing to save.
     c.edited = std::memcmp(c.live, c.file, sizeof(c.live)) != 0;
@@ -243,8 +256,8 @@ bool cameraConfigClearCarSet(char* carSet, size_t carSetSize, int& cleared) {
              cleared, dir, path, failed, error);
         return false;
     }
-    logf("camera config: cleared %d %s preset(s) from %s -- those cars sit where GPL puts them; "
-         "other car sets keep theirs",
+    logf("camera config: cleared %d %s preset(s) from %s -- those cars sit where GPL puts them, "
+         "at scale 1; other car sets keep theirs",
          cleared, dir, path);
     return true;
 }

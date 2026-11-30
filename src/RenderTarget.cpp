@@ -5,6 +5,7 @@
 #include "FrameBudget.h"
 #include "Hooks.h"
 #include "Log.h"
+#include "Window.h"
 
 #include <windows.h>
 
@@ -505,7 +506,12 @@ bool learnNativeSize(int& width, int& height) {
 // pixels at that size, so enlarging the surface underneath it would leave the whole
 // front end in the corner of a much larger buffer at its native pixel size, and the
 // player could not reach the track to see the thing this was built for.
-bool isMenuMode(int width, int height) { return width == 640 && height == 480; }
+//
+// Unless the driving or the replay screen is up: the RX mod's executable races in that same
+// 640x480 mode, and without a target its eyes were cut out of the 640x480 window (Window.h).
+bool isMenuMode(int width, int height) {
+    return width == 640 && height == 480 && !windowWorldScreenShown();
+}
 
 // Write the two fields. Returns false when nothing could be written, which is what
 // turns the whole path off.

@@ -16,36 +16,6 @@
 
 namespace gplvr {
 
-// -- THE TWO MIRROR GLASSES OF THE 1967 TABLE ----------------------------------------------
-//
-// Every 1967 car has two round mirror glasses, and GPL already gives each its own half of
-// mirror.mip: the +Y (left) glass samples u 0.5-1, the -Y (right) glass u 0-0.5
-// (docs/audit-2026-09-13/41-mirror-panes.md 1.2). Where each glass sits, which way it faces
-// and how big it is are read out of the team's .3do, in car-local metres -- X forward, Y left,
-// Z up, origin at the physics body -- with the normal on the face toward the driver. The -Y
-// glass is the exact Y mirror of the +Y one on every car. Stereo.cpp aims a car's panes from
-// this when its glasses were not derived from the model (MirrorGeometry.h).
-struct PaneGeometry {
-    const char* team;
-    float       centre[3];   // +Y glass
-    float       normal[3];   // +Y glass
-    float       halfWidth;   // half the glass across the car
-    float       halfHeight;  // half the glass vertically
-};
-
-// Indexed by gpl_driverGetTeamIndex, whose order is the team-name table at 0x546178.
-constexpr PaneGeometry kPaneGeometry[] = {
-    {"brabham", {0.481f, 0.312f, 0.288f}, {-0.986f, 0.106f, 0.126f}, 0.057f, 0.057f},
-    {"brm", {0.510f, 0.302f, 0.213f}, {-0.986f, 0.106f, 0.126f}, 0.057f, 0.057f},
-    {"coventry", {0.481f, 0.312f, 0.288f}, {-0.986f, 0.106f, 0.126f}, 0.057f, 0.057f},
-    {"eagle", {0.566f, 0.345f, 0.188f}, {-0.992f, -0.059f, 0.107f}, 0.057f, 0.057f},
-    {"ferrari", {0.535f, 0.282f, 0.196f}, {-1.0f, 0.0f, 0.0f}, 0.0655f, 0.051f},
-    {"lotus", {0.582f, 0.322f, 0.278f}, {-0.986f, 0.106f, 0.126f}, 0.057f, 0.057f},
-    {"murasama", {0.566f, 0.345f, 0.188f}, {-0.992f, -0.059f, 0.107f}, 0.057f, 0.057f},
-};
-constexpr int kTeamCount = sizeof(kPaneGeometry) / sizeof(kPaneGeometry[0]);
-constexpr int kTeamLotus = 5;
-
 // Leaning past the glass would send the field through 180 degrees and the projection through
 // infinity. Neither limit is ever reached by a seated driver; they are here so that a tracking
 // glitch cannot produce a degenerate frustum.
@@ -111,15 +81,18 @@ struct MirrorSharedLayout {
 
 // The layout for `count` glasses seen from `eye`, with the camera where mirrorSharedCamera puts it
 // for that eye: each glass's region shows what its own pane would for things 15 m behind it
-// (MirrorShared.cpp kSharedExactDistance). False, with `why`, when one camera cannot hold every
-// glass's view.
+// (MirrorShared.cpp kSharedExactDistance). The camera's direction and field are fitted to the
+// glasses as authored and only widened by an aim that leaves them, so aiming one glass moves that
+// glass's region and leaves the others' alone. False, with `why`, when one camera cannot hold
+// every glass's view.
 bool mirrorSharedLayout(const MirrorGlass glasses[], const MirrorAim aims[], int count,
                         const float eye[3], MirrorSharedLayout& out, const char*& why);
 
-// Where the shared camera sits for `eye`: the mean of the eye reflected through each glass, so
-// each eye keeps its own viewpoint and the reflection its depth.
-void mirrorSharedCamera(const MirrorGlass glasses[], const MirrorAim aims[], int count,
-                        const float eye[3], float out[3]);
+// Where the shared camera sits for `eye`: the mean of the eye reflected through each glass as
+// authored, so each eye keeps its own viewpoint and the reflection its depth, and no glass's aim
+// moves the picture the others read.
+void mirrorSharedCamera(const MirrorGlass glasses[], int count, const float eye[3],
+                        float out[3]);
 
 // -- THE SHARED VIEW FROM FRAME TO FRAME, driven by Stereo.cpp -----------------------------
 //

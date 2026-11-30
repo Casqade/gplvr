@@ -68,7 +68,7 @@ void refuse(const char* why) {
     --s.refusalReports;
     s.refusal = why;
     logf("mirror uv: no region per glass -- %s. Every glass keeps the UVs its model was "
-         "authored with, and the mirror is the two halves of mirror.mip.",
+         "authored with, and the car shows GPL's own mirror.",
          why);
 }
 
@@ -104,8 +104,7 @@ bool writeUv(uintptr_t node, int verts, const float* in) {
 // together to the full height. Stretching only ever adds texels on an axis, so it cannot make a
 // glass softer, and it leaves nothing of mirror.mip unrendered.
 //
-// Two square glasses come out as two halves side by side, which is what the hardcoded two-pane
-// path has always used.
+// Two square glasses come out as two halves side by side, as GPL's own mirror lays them out.
 struct Region {
     float u0 = 0.0f, u1 = 0.0f, v0 = 0.0f, v1 = 0.0f;
 };

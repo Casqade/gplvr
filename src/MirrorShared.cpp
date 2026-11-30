@@ -178,39 +178,54 @@ bool mirrorSharedLayout(const MirrorGlass glasses[], const MirrorAim aims[], int
         why = "the car has no glass to lay out";
         return false;
     }
-    // Each corner of each glass's view as the point kSharedExactDistance along it from that
-    // glass's camera, relative to the shared camera.
+    // THE CAMERA IS PLACED AND POINTED FROM THE GLASSES AS AUTHORED; THE AIMS ONLY MOVE REGIONS.
+    // Placed from the aimed glasses, turning one glass moved the shared camera and its field, so
+    // every other glass's part of the picture shifted with parallax and shrank -- on the
+    // sports-car mod's GT40 Mk IV a 10 degree yaw of one wing took the others to 0.65-0.71 of
+    // their size, and aiming one mirror visibly moved the rest. Now an aimed view that stays inside
+    // the authored field leaves the other glasses exactly where they were; one that leaves it
+    // widens the field to hold it.
+    //
+    // Each corner of each glass's view is the point kSharedExactDistance along it from that
+    // glass's camera, relative to the shared camera: `baseCorner` unaimed, `corner` aimed.
     MirrorGlassView view[kMaxMirrorSurfaces];
+    MirrorGlassView base[kMaxMirrorSurfaces];
     float           shared[3] = {};
     float           forward[3] = {};
     for (int g = 0; g < count; ++g) {
-        if (!mirrorGlassView(glasses[g], aims[g], eye, view[g])) {
+        if (!mirrorGlassView(glasses[g], aims[g], eye, view[g]) ||
+            !mirrorGlassView(glasses[g], MirrorAim{}, eye, base[g])) {
             why = "a glass's view could not be made from the eye";
             return false;
         }
         for (int i = 0; i < 3; ++i) {
-            shared[i] += view[g].camera[i] / static_cast<float>(count);
-            forward[i] += view[g].direction[i];
+            shared[i] += base[g].camera[i] / static_cast<float>(count);
+            forward[i] += base[g].direction[i];
         }
     }
     float corner[kMaxMirrorSurfaces][4][3];
+    float baseCorner[kMaxMirrorSurfaces][4][3];
     for (int g = 0; g < count; ++g) {
-        if (!viewCorners(view[g], corner[g])) {
+        if (!viewCorners(view[g], corner[g]) || !viewCorners(base[g], baseCorner[g])) {
             why = "a glass looks straight up or down";
             return false;
         }
         for (int k = 0; k < 4; ++k)
-            for (int i = 0; i < 3; ++i)
+            for (int i = 0; i < 3; ++i) {
                 corner[g][k][i] =
                     view[g].camera[i] + kSharedExactDistance * corner[g][k][i] - shared[i];
+                baseCorner[g][k][i] =
+                    base[g].camera[i] + kSharedExactDistance * baseCorner[g][k][i] - shared[i];
+            }
     }
     if (!normalise(forward)) {
         why = "the glasses look in opposite directions";
         return false;
     }
 
-    // The mean direction first, then the centre of everything it sees, so the camera's symmetric
-    // field wastes as little of the texture as it can.
+    // The mean direction first, then the centre of everything the authored glasses see, so the
+    // camera's symmetric field wastes as little of the texture as it can. Then the aimed views are
+    // added to the extent, which centres nothing: they can only widen the field.
     float  right[3], up[3];
     Bounds all;
     for (int round = 0; round < 2; ++round) {
@@ -220,7 +235,7 @@ bool mirrorSharedLayout(const MirrorGlass glasses[], const MirrorAim aims[], int
             return false;
         }
         for (int g = 0; g < count; ++g)
-            if (!project(corner[g], forward, right, up, all)) {
+            if (!project(baseCorner[g], forward, right, up, all)) {
                 why = "the glasses look too far apart for one camera";
                 return false;
             }
@@ -230,6 +245,11 @@ bool mirrorSharedLayout(const MirrorGlass glasses[], const MirrorAim aims[], int
         for (int i = 0; i < 3; ++i) forward[i] += x * right[i] + y * up[i];
         normalise(forward);
     }
+    for (int g = 0; g < count; ++g)
+        if (!project(corner[g], forward, right, up, all)) {
+            why = "a glass is aimed too far from the others for one camera";
+            return false;
+        }
 
     float halfX = std::fmax(std::fabs(all.xMin), std::fabs(all.xMax));
     float halfY = std::fmax(std::fabs(all.yMin), std::fabs(all.yMax));
@@ -257,13 +277,13 @@ bool mirrorSharedLayout(const MirrorGlass glasses[], const MirrorAim aims[], int
     return true;
 }
 
-void mirrorSharedCamera(const MirrorGlass glasses[], const MirrorAim aims[], int count,
-                        const float eye[3], float out[3]) {
+void mirrorSharedCamera(const MirrorGlass glasses[], int count, const float eye[3],
+                        float out[3]) {
     float sum[3] = {};
     int   used = 0;
     for (int g = 0; g < count; ++g) {
         MirrorGlassView view;
-        if (!mirrorGlassView(glasses[g], aims[g], eye, view)) continue;
+        if (!mirrorGlassView(glasses[g], MirrorAim{}, eye, view)) continue;
         for (int i = 0; i < 3; ++i) sum[i] += view.camera[i];
         ++used;
     }
@@ -348,7 +368,7 @@ const MirrorSharedLayout& mirrorSharedForEye(const float eye[3], int pass, float
     int at = pass & 1;
     regionsOf(s.eyeLayout, s.eyeRegion[at]);
     s.eyeValid[at] = mirrorUvMoveRegions(s.eyeRegion[at], s.eyeLayout.count);
-    mirrorSharedCamera(s.glass, s.aim, s.eyeLayout.count, eye, position);
+    mirrorSharedCamera(s.glass, s.eyeLayout.count, eye, position);
     return s.eyeLayout;
 }
 

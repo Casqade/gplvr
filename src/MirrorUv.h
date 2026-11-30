@@ -47,8 +47,7 @@
 // cockpit-pointer check that catches a reload is `mirrorGeometryCockpit`.
 //
 // When this refuses a car -- its geometry was not derived, or a glass cannot be moved whole --
-// the panes fall back to the two halves of mirror.mip and the car's own UVs, which is how every
-// car was drawn before.
+// the car keeps its own UVs and shows GPL's own mirror (mirrorMode -1).
 
 #include "MirrorGeometry.h"
 

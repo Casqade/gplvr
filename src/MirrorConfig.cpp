@@ -7,6 +7,7 @@
 
 #include <windows.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -106,6 +107,8 @@ struct Config {
     // resolution or after a car-set change.
     int    current = -2;
     char   key[kKeyBytes] = {};  // empty while no car is identified
+    // Why there is no key, a string literal; null while there is one or before the first car.
+    const char* noCarReason = nullptr;
     bool   perCar = false;
     bool   edited = false;       // tweak mode changed `live` since it was loaded or saved
     AimSet live;                 // what aimPane uses, and what tweak mode edits
@@ -180,6 +183,79 @@ void lowerCase(char* text) {
     }
 }
 
+// THE FOLDER-NAME TABLE IS WHERE THIS IMAGE'S MOD LAYER PUT IT. gplc67 (and ca66, caterham, scx)
+// keep it at kTeamFolderNamePtrs; 69x keeps it at 0xA0A7C0 and gt at 0xA0A798, because their mod
+// layer is a different generation with its own moddata layout. What does not change is its shape:
+// entry i points at the 9-byte name slot base + 9*i. So the reference address is tested for that
+// shape first, and otherwise moddata is searched for the one run of at least kMinTableRun such
+// pointers whose first slot holds a valid name. Two runs, or none, and there is no table: every
+// car is keyed by its slot, as an unreadable name always was.
+constexpr int kMinTableRun = 7;
+
+bool tableAt(const uint32_t* words, size_t count, size_t index) {
+    if (index + kMinTableRun > count) return false;
+    uint32_t first = words[index];
+    if (first < kModDataBegin || first + kTeamFolderBytes * kMinTableRun > kModDataEnd)
+        return false;
+    for (int k = 1; k < kMinTableRun; ++k)
+        if (words[index + k] != first + kTeamFolderBytes * static_cast<uint32_t>(k)) return false;
+    char name[kTeamFolderBytes + 1] = {};
+    return readBytes(first, name, kTeamFolderBytes) && validName(name, kTeamFolderBytes - 1);
+}
+
+// `say` is false on a repeated search, which only logs when it succeeds.
+uintptr_t findFolderTable(bool say) {
+    constexpr size_t kWords = (kModDataEnd - kModDataBegin) / 4;
+    constexpr size_t kPage = 4096;
+    static uint32_t  words[kWords];
+    // Page by page: the range spans more than one of the mod layer's sections, and a page no
+    // section backs reads as zeroes rather than failing the whole search.
+    for (size_t page = 0; page < sizeof(words); page += kPage) {
+        auto out = reinterpret_cast<uint8_t*>(words) + page;
+        if (!readBytes(kModDataBegin + page, out, kPage)) std::memset(out, 0, kPage);
+    }
+    size_t reference = (kTeamFolderNamePtrs - kModDataBegin) / 4;
+    if (tableAt(words, kWords, reference)) {
+        logf("mirror config: team folder names from the table at %08X",
+             static_cast<unsigned>(kTeamFolderNamePtrs));
+        return kTeamFolderNamePtrs;
+    }
+    uintptr_t found = 0;
+    int       runs = 0;
+    for (size_t i = 0; i < kWords; ++i) {
+        // The start of a run only: the word before it is not its predecessor slot.
+        if (i > 0 && words[i - 1] + kTeamFolderBytes == words[i]) continue;
+        if (!tableAt(words, kWords, i)) continue;
+        ++runs;
+        found = kModDataBegin + 4 * i;
+    }
+    if (runs == 1) {
+        logf("mirror config: the table at %08X is not the team folder names in this image; they "
+             "are at %08X, the one run of pointers to 9-byte name slots in moddata",
+             static_cast<unsigned>(kTeamFolderNamePtrs), static_cast<unsigned>(found));
+        return found;
+    }
+    if (say)
+        logf("mirror config: no team folder-name table -- %08X does not hold one and moddata has "
+             "%d candidate runs (exactly one is needed); cars are keyed by their slot, team<N>, "
+             "until one is found",
+             static_cast<unsigned>(kTeamFolderNamePtrs), runs);
+    return 0;
+}
+
+// Kept once found: the mod layer is in the image and does not move. Searched again while not
+// found, because the names are written when the car set loads, and a search before that would
+// see empty slots.
+uintptr_t folderTable() {
+    static bool      said = false;
+    static uintptr_t table = 0;
+    if (!table) {
+        table = findFolderTable(!said);
+        said = true;
+    }
+    return table;
+}
+
 const char* ensurePath() {
     Config& c = g_config;
     if (!c.path[0]) pathsOwnFile(c.path, sizeof(c.path), kFileName);
@@ -196,9 +272,10 @@ bool buildKey(int slot, char* key, size_t size) {
     if (!validName(dir, kCarsetDirBytes - 1)) return false;
 
     // The folder name for a team slot, or nothing when that slot has never been populated.
-    auto readFolder = [](int which, char* out) {
+    uintptr_t table = folderTable();
+    auto readFolder = [table](int which, char* out) {
         uintptr_t pointer = 0;
-        return readBytes(kTeamFolderNamePtrs + 4 * which, &pointer, sizeof(pointer)) &&
+        return table && readBytes(table + 4 * which, &pointer, sizeof(pointer)) &&
                pointer >= kModDataBegin && pointer + kTeamFolderBytes <= kModDataEnd &&
                readBytes(pointer, out, kTeamFolderBytes) &&
                validName(out, kTeamFolderBytes - 1);
@@ -220,13 +297,15 @@ bool buildKey(int slot, char* key, size_t size) {
     if (folderValid) {
         _snprintf_s(key, size, _TRUNCATE, "%s/%s", dir, folder);
     } else {
-        uintptr_t pointer = 0;
-        readBytes(kTeamFolderNamePtrs + 4 * slot, &pointer, sizeof(pointer));
         _snprintf_s(key, size, _TRUNCATE, "%s/team%d", dir, slot);
-        logf("mirror config: team slot %d has no readable folder name at 0x%08X (pointer %08X) "
-             "-- keyed by slot",
-             slot, static_cast<unsigned>(kTeamFolderNamePtrs + 4 * slot),
-             static_cast<unsigned>(pointer));
+        // Without a table the search's own line already said every car is keyed by its slot.
+        if (table) {
+            uintptr_t pointer = 0;
+            readBytes(table + 4 * slot, &pointer, sizeof(pointer));
+            logf("mirror config: team slot %d has no readable folder name at 0x%08X (pointer "
+                 "%08X) -- keyed by slot",
+                 slot, static_cast<unsigned>(table + 4 * slot), static_cast<unsigned>(pointer));
+        }
     }
     lowerCase(key);
     return true;
@@ -357,6 +436,7 @@ void mirrorConfigReset() {
     for (CarEntry& entry : c.car) entry = CarEntry{};
     c.current = -2;
     c.key[0] = '\0';
+    c.noCarReason = nullptr;
     c.perCar = false;
     c.edited = false;
     c.carsetKnown = false;
@@ -464,6 +544,7 @@ bool mirrorConfigCarSetChanged() {
     // neutral until the next viewed team is read.
     c.current = -2;
     c.key[0] = '\0';
+    c.noCarReason = nullptr;
     c.perCar = false;
     c.live = AimSet{};
     ++c.generation;
@@ -487,6 +568,7 @@ void mirrorConfigViewedTeam(int team, const char* reason) {
     } else {
         why = reason ? reason : "the viewed car's team could not be read";
     }
+    c.noCarReason = slot < 0 ? why : nullptr;
     if (slot == c.current) return;
 
     // AN UNSAVED AIM DIES WITH THE VIEW. It belongs to the car it was made on, and nothing may
@@ -643,10 +725,15 @@ void mirrorConfigSave() {
     char aims[512];
     formatSet(c.live, aims, sizeof(aims));
     if (!c.key[0]) {
-        logf("mirror config: the live aim is not saved -- no car has been identified yet, which "
-             "means the mirror panes have not run. It (%s) stays for this session; drive a lap "
-             "and save again.",
-             aims);
+        if (c.noCarReason)
+            logf("mirror config: the live aim is not saved -- no car has been identified (%s), "
+                 "so there is no section to write it to. It (%s) stays for this session.",
+                 c.noCarReason, aims);
+        else
+            logf("mirror config: the live aim is not saved -- no car has been identified yet, "
+                 "which means the mirror panes have not run. It (%s) stays for this session; "
+                 "drive a lap and save again.",
+                 aims);
         return;
     }
 
