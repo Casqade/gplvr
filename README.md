@@ -42,18 +42,25 @@ GPLVR is **incompatible** with some XML patches since it partially reimplements 
 - `No-letterbox patch`: GPLVR conflicts with it, but offers a similar optional functionality as part of borderless fullscreen mode
 - `60/144 FPS patches`: those don't work with AI properly and have bugs. This repository has correct [144 FPS XML patch](<patches/78 144fps v35 US.xml>) which doesn't break AI, but with GPLVR's frame interpolation the only benefit it gives is faster input response (worth trying though)
 
+Mods confirmed compatible with gplvr:
+- 69X (1969 Extra)
+- CA66 (Can-Am)
+- Caterham
+- RX (Stratos)
+- SC & SCX (Sports Cars 67)
+
 
 ### System requirements
 
 NOTE: These are for [GPLVR renderer](#performance) (non-zero `vrRendererType` or `flatRendererType` in [`gplvr.ini`](config/gplvr.ini)). If you don't use it, GPLVR should run the same way GPL does on your machine.
 
-Minimum (non-VR):
+#### Minimum (non-VR):
 - OS: Windows 10 x64
 - Processor: any 3 GHz CPU released after 2015
 - Memory: 4 GB RAM
 - Graphics: Any GPU with OpenGL 4.3 support and 4 GB VRAM
 
-Recommended (VR):
+#### Recommended (VR):
 - OS: Windows 10 x64
 - Processor: any 4.5 GHz CPU released after 2021
 - Memory: 8 GB RAM
