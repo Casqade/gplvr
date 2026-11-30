@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Fix for a sim hang in the 1969 (gplx69.exe) and RX (gplcrx.exe) mod exes.
+
+  sub_497E00, the sim's per-car angle bookkeeping, wraps two angle sums into the range
+  -pi..pi with loops that add or subtract 2 pi until the sum is in range. The steps are the
+  floats -2 pi at 0x53A778 (DB 0F C9 C0) and +2 pi at 0x53A788 (DB 0F C9 40). Stock GPL and
+  the gplc67, gplm66, gplcct, gplxsc and gplcgt mod exes load them as floats:
+
+      0x497F49  D8 25 78 A7 53 00   fsub dword ptr [0x53A778]
+      0x497F71  D8 25 88 A7 53 00   fsub dword ptr [0x53A788]
+      0x497FB0  D9 05 78 A7 53 00   fld  dword ptr [0x53A778]
+      0x497FD4  D9 05 88 A7 53 00   fld  dword ptr [0x53A788]
+
+  gplx69 and gplcrx have DC / DD there (the qword forms) while the data is still the stock
+  floats. Read as doubles, the steps are 1.6e-314 and 7.4e-7, so a sum below -pi never wraps.
+  The sim thread then spins holding GPL's task lock, and the game hangs. That happened in a
+  dump of 2026-12-01: 69X, an AI car hit the player, the sum was -3.81. A sum above pi takes
+  up to four million passes. The wrap code only runs when [car+292] equals [car+29A] exactly,
+  which is why the hang is rare.
+
+  This puts back the four stock opcode bytes, so these exes wrap like stock GPL.
+
+  Only for exes whose bytes match the qword forms above, which have been checked in gplx69.exe
+  and gplcrx.exe. On the other exes listed above the four bytes are already these values.
+  Do not apply it to an exe whose code at these addresses is anything else.
+-->
+<GPLPatch>
+
+  <BinaryPatch>
+    <VirtualAddress>0x00497F49</VirtualAddress>
+    <Data>d8</Data>
+  </BinaryPatch>
+
+  <BinaryPatch>
+    <VirtualAddress>0x00497F71</VirtualAddress>
+    <Data>d8</Data>
+  </BinaryPatch>
+
+  <BinaryPatch>
+    <VirtualAddress>0x00497FB0</VirtualAddress>
+    <Data>d9</Data>
+  </BinaryPatch>
+
+  <BinaryPatch>
+    <VirtualAddress>0x00497FD4</VirtualAddress>
+    <Data>d9</Data>
+  </BinaryPatch>
+
+</GPLPatch>
