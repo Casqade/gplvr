@@ -8,7 +8,9 @@
 This is an official page for Grand Prix Legends VR mod (currently in Beta).
 Grand Prix Legends is a racing simulator developed by Papyrus Design Group and pushlished by Sierra in 1998.
 
-Gameplay video: https://youtu.be/yPTQwbbPhSg
+
+## Gameplay video
+## [![Grand Prix Legends VR Gameplay](https://img.youtube.com/vi/yPTQwbbPhSg/sddefault.jpg)](https://youtu.be/yPTQwbbPhSg "Grand Prix Legends VR Gameplay")
 
 
 ## Features
