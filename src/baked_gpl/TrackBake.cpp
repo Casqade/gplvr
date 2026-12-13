@@ -4,6 +4,7 @@
 #include "DataRebase.h"
 #include "Hooks.h"
 #include "Log.h"
+#include "Pe.h"
 #include "presenter/Producer.h"
 
 #include "baked/Assets.h"
@@ -83,6 +84,104 @@ T readValue(uintptr_t address) {
 
 void logSink(const char* line) { logf("%s", line); }
 
+// -- the name GPL loads the track by --------------------------------------------------------------
+
+// gpl_trackLoad_fgAction(int* ok, const char* name) changes to tracks\<name> and loads <name>.3do
+// into the track object; the name is an argument and no global keeps it. gpl_sessionLoadTrack
+// hands it to bgRequestFGAction with `push offset gpl_trackLoad_fgAction`, the action's one
+// reference in the image, and that push is redirected to recordTrackLoad. Day and night versions
+// of one circuit (bhmsprix, bhmsnite) share a .3do, so the name is the only thing that tells
+// their directories, and so their textures, apart.
+using FgActionFn = void(__cdecl*)(void*, void*);
+
+// GPL builds "<name>.3do" in a 32-byte stack buffer.
+constexpr size_t kTrackNameBytes = 32;
+
+struct LoadName {
+    SRWLOCK    lock = SRWLOCK_INIT;
+    FgActionFn original = nullptr;
+    std::atomic<bool> installed{false};
+    char       name[kTrackNameBytes] = {};  // the last track GPL loaded; empty before the first
+    uint32_t   loads = 0;                   // successful loads seen
+};
+
+LoadName g_load;
+
+// GPL's foreground thread, inside bgRequestFGAction.
+void __cdecl recordTrackLoad(void* ok, void* name) {
+    g_load.original(ok, name);
+    if (!ok || *static_cast<const int*>(ok) != 1) {
+        logf("track load: GPL's load of a track failed -- the name is not recorded");
+        return;
+    }
+    auto   text = static_cast<const char*>(name);
+    size_t length = text ? strnlen(text, kTrackNameBytes) : 0;
+    if (!length || length >= kTrackNameBytes) {
+        logf("track load: GPL loaded a track under a name that is empty or over %u characters -- "
+             "the name is not recorded",
+             static_cast<unsigned>(kTrackNameBytes - 1));
+        return;
+    }
+    AcquireSRWLockExclusive(&g_load.lock);
+    std::memcpy(g_load.name, text, length);
+    g_load.name[length] = '\0';
+    uint32_t loads = ++g_load.loads;
+    ReleaseSRWLockExclusive(&g_load.lock);
+    logf("track load: GPL loaded tracks\\%.*s (load %u since start)", static_cast<int>(length), text,
+         loads);
+}
+
+// The name of the last track GPL loaded, or empty with the reason in `why`.
+std::string loadedTrackName(std::string& why) {
+    if (!g_load.installed.load()) {
+        why = "the track-load hook is not installed (see the 'track load:' lines at startup)";
+        return {};
+    }
+    AcquireSRWLockShared(&g_load.lock);
+    std::string name = g_load.name;
+    ReleaseSRWLockShared(&g_load.lock);
+    if (name.empty()) why = "no track load has been seen since the hook went in";
+    return name;
+}
+
+uintptr_t callTarget(const uint8_t* call) {
+    int32_t rel = 0;
+    std::memcpy(&rel, call + 1, sizeof(rel));
+    return reinterpret_cast<uintptr_t>(call) + 5 + rel;
+}
+
+bool inImage(const ModuleImage& image, uintptr_t address, size_t bytes) {
+    auto begin = reinterpret_cast<uintptr_t>(image.base);
+    return address >= begin && address + bytes <= begin + image.size;
+}
+
+// Whether `action` opens as gpl_trackLoad_fgAction does: within its first 0x40 bytes, a call to
+// fileGetHomeDir, then `push offset "tracks"`, then a call to fileChDir.
+bool isTrackLoadAction(const ModuleImage& image, uintptr_t action, uintptr_t homeDir,
+                       uintptr_t chDir) {
+    constexpr size_t kWindow = 0x40;
+    if (!image.inText(reinterpret_cast<const void*>(action)) ||
+        !image.inText(reinterpret_cast<const void*>(action + kWindow + 5)))
+        return false;
+    auto bytes = reinterpret_cast<const uint8_t*>(action);
+    int  stage = 0;
+    for (size_t i = 0; i < kWindow && stage < 3; ++i) {
+        const uint8_t* at = bytes + i;
+        if (stage == 0 && at[0] == 0xE8 && callTarget(at) == homeDir) {
+            stage = 1;
+        } else if (stage == 1 && at[0] == 0x68) {
+            uintptr_t text = 0;
+            std::memcpy(&text, at + 1, sizeof(text));
+            if (inImage(image, text, 7) && std::memcmp(reinterpret_cast<const void*>(text),
+                                                       "tracks", 7) == 0)
+                stage = 2;
+        } else if (stage == 2 && at[0] == 0xE8 && callTarget(at) == chDir) {
+            stage = 3;
+        }
+    }
+    return stage == 3;
+}
+
 // -- the bake job ---------------------------------------------------------------------------------
 
 struct Job {
@@ -91,6 +190,8 @@ struct Job {
 
     std::string        gameDirectory;
     std::string        season;
+    std::string        loadedName;  // tracks\<loadedName>, as GPL loaded it; empty when unknown
+    std::string        noNameReason;  // why loadedName is empty
     uint32_t           primSize = 0;
     uint32_t           vertexCount = 0;
     std::vector<float> samples;  // the first and last kVertexSamples vertices GPL holds
@@ -117,27 +218,82 @@ bool samplesMatch(const std::vector<float>& vertices, const std::vector<float>& 
     return true;
 }
 
+// Whether tracks\<name>\<name>.3do has the PRIM size and vertex count GPL holds; `why` says
+// what differs when not.
+bool sizesMatch(const std::string& tracks, const std::string& name, const Job& job,
+                std::string& why) {
+    baked::TrackAssets assets;
+    if (!assets.open(tracks + "\\" + name, job.season)) {
+        why = "the directory cannot be opened";
+        return false;
+    }
+    baked::Model3doSizes sizes;
+    if (!assets.probe3do(name + ".3do", sizes, nullptr)) {
+        why = name + ".3do cannot be read";
+        return false;
+    }
+    if (sizes.primSize != job.primSize || sizes.vertexCount != job.vertexCount) {
+        char text[160];
+        std::snprintf(text, sizeof(text),
+                      "its .3do has PRIM %u bytes and %u vertices where GPL holds %u and %u",
+                      sizes.primSize, sizes.vertexCount, job.primSize, job.vertexCount);
+        why = text;
+        return false;
+    }
+    return true;
+}
+
+// Every tracks\<dir> whose <dir>.3do has the PRIM size and vertex count GPL holds, in directory
+// order. Directories that share a .3do all pass, and so does the vertex compare after the bake.
+std::vector<std::string> findBySizes(const std::string& tracks, const Job& job) {
+    WIN32_FIND_DATAA         found = {};
+    HANDLE                   search = FindFirstFileA((tracks + "\\*").c_str(), &found);
+    std::vector<std::string> candidates;
+    if (search == INVALID_HANDLE_VALUE) return candidates;
+    do {
+        if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+        if (found.cFileName[0] == '.') continue;
+        std::string why;
+        if (sizesMatch(tracks, found.cFileName, job, why)) candidates.push_back(found.cFileName);
+    } while (!job.cancel.load() && FindNextFileA(search, &found));
+    FindClose(search);
+    return candidates;
+}
+
 void bakeOneTrack(const std::shared_ptr<Job>& job) {
     LARGE_INTEGER frequency, start, end;
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&start);
 
     std::string              tracks = job->gameDirectory + "\\tracks";
-    WIN32_FIND_DATAA         found = {};
-    HANDLE                   search = FindFirstFileA((tracks + "\\*").c_str(), &found);
     std::vector<std::string> candidates;
-    if (search != INVALID_HANDLE_VALUE) {
-        do {
-            if (!(found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-            if (found.cFileName[0] == '.') continue;
-            baked::TrackAssets assets;
-            if (!assets.open(tracks + "\\" + found.cFileName, job->season)) continue;
-            baked::Model3doSizes sizes;
-            if (!assets.probe3do(std::string(found.cFileName) + ".3do", sizes, nullptr)) continue;
-            if (sizes.primSize == job->primSize && sizes.vertexCount == job->vertexCount)
-                candidates.push_back(found.cFileName);
-        } while (!job->cancel.load() && FindNextFileA(search, &found));
-        FindClose(search);
+    if (!job->loadedName.empty()) {
+        std::string why;
+        if (sizesMatch(tracks, job->loadedName, *job, why)) {
+            candidates.push_back(job->loadedName);
+            logf("baked: GPL loaded the track as tracks\\%s, whose .3do has the PRIM size and "
+                 "vertex count GPL holds",
+                 job->loadedName.c_str());
+        } else {
+            logf("baked: GPL loaded the track as tracks\\%s, but %s -- looking for the file by "
+                 "its sizes instead",
+                 job->loadedName.c_str(), why.c_str());
+        }
+    } else {
+        logf("baked: the name GPL loaded the track by is unknown -- %s; looking for the file by "
+             "its sizes",
+             job->noNameReason.c_str());
+    }
+    if (candidates.empty()) {
+        candidates = findBySizes(tracks, *job);
+        std::string list;
+        for (const std::string& name : candidates) list += " " + name;
+        logf("baked: %zu directories hold a .3do of these sizes:%s%s", candidates.size(),
+             list.c_str(),
+             candidates.size() > 1
+                 ? " -- the first whose vertices match is taken, and directories that share "
+                   "one .3do cannot be told apart this way"
+                 : "");
     }
 
     if (candidates.empty())
@@ -460,6 +616,7 @@ void trackBakeMainWalk(void* sceneParams) {
         auto job = std::make_shared<Job>();
         job->gameDirectory = s.gameDirectory;
         job->season = s.season;
+        job->loadedName = loadedTrackName(job->noNameReason);
         job->primSize = primSize;
         job->vertexCount = vertexCount;
         job->freedBytes = freed;
@@ -556,6 +713,82 @@ uint64_t trackBakeFreeAddressSpace() {
 bool trackBakeRunning() {
     const State& s = g_state;
     return s.job && !s.jobWaiting && !s.job->done.load();
+}
+
+void trackBakeInstall() {
+    if (g_load.installed.load()) return;
+    HMODULE     exe = GetModuleHandleA(nullptr);
+    ModuleImage image;
+    if (!getModuleImage(exe, image)) {
+        logf("track load: the game's image cannot be read -- not installed; the bake finds the "
+             "track by its sizes");
+        return;
+    }
+    struct Export {
+        const char* name;
+        uintptr_t   address;
+    } exports[3] = {{"?bgRequestFGAction@@YAXP6AXPAX0@Z00@Z", 0},
+                    {"?fileGetHomeDir@@YAPBDXZ", 0},
+                    {"?fileChDir@@YA?AW4success@@PBD@Z", 0}};
+    for (Export& e : exports) {
+        e.address = reinterpret_cast<uintptr_t>(GetProcAddress(exe, e.name));
+        if (!e.address) {
+            logf("track load: gplc67.exe does not export %s -- not installed; the bake finds the "
+                 "track by its sizes",
+                 e.name);
+            return;
+        }
+    }
+    uintptr_t request = exports[0].address;
+
+    // `push offset <action>; call bgRequestFGAction`, the action opening as the track load does.
+    std::vector<uintptr_t> sites = findCallSites(image, request);
+    size_t                 pushed = 0;
+    std::vector<uintptr_t> matches;
+    for (uintptr_t site : sites) {
+        auto push = reinterpret_cast<const uint8_t*>(site - 5);
+        if (!image.inText(push) || push[0] != 0x68) continue;
+        ++pushed;
+        uintptr_t action = 0;
+        std::memcpy(&action, push + 1, sizeof(action));
+        if (!isTrackLoadAction(image, action, exports[1].address, exports[2].address)) continue;
+        matches.push_back(site - 5);
+        logf("track load: candidate push at %08X names the action %08X, which opens with "
+             "fileGetHomeDir, push \"tracks\", fileChDir",
+             static_cast<unsigned>(site - 5), static_cast<unsigned>(action));
+    }
+    logf("track load: bgRequestFGAction %08X has %zu calls, %zu after a push of a constant, %zu "
+         "of them naming a track load",
+         static_cast<unsigned>(request), sites.size(), pushed, matches.size());
+    if (matches.size() != 1) {
+        logf("track load: expected exactly one track-load push -- not installed; the bake finds "
+             "the track by its sizes");
+        return;
+    }
+
+    auto      operand = reinterpret_cast<uint8_t*>(matches[0] + 1);
+    uintptr_t action = 0;
+    std::memcpy(&action, operand, sizeof(action));
+    g_load.original = reinterpret_cast<FgActionFn>(action);
+    auto thunk = reinterpret_cast<uintptr_t>(&recordTrackLoad);
+    if (!patchBytes(operand, &thunk, sizeof(thunk))) {
+        logf("track load: the push at %08X could not be written -- not installed; the bake finds "
+             "the track by its sizes",
+             static_cast<unsigned>(matches[0]));
+        return;
+    }
+    uintptr_t written = 0;
+    std::memcpy(&written, operand, sizeof(written));
+    if (written != thunk) {
+        logf("track load: the push at %08X reads back %08X after writing %08X -- not installed",
+             static_cast<unsigned>(matches[0]), static_cast<unsigned>(written),
+             static_cast<unsigned>(thunk));
+        return;
+    }
+    g_load.installed.store(true);
+    logf("track load: installed at %08X -- each track GPL loads is recorded by its tracks\\ name, "
+         "which the bake opens instead of searching by sizes",
+         static_cast<unsigned>(matches[0]));
 }
 
 }  // namespace gplvr

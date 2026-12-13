@@ -11,6 +11,7 @@
 
 #include "baked_gpl/BakedPass.h"
 #include "baked_gpl/CarBuildWorker.h"
+#include "baked_gpl/TrackBake.h"
 #include "Billboard.h"
 #include "BuildStamp.h"
 #include "CrashGuard.h"
@@ -309,6 +310,9 @@ DWORD WINAPI installThread(LPVOID) {
     // otherwise when the VR menu first switches it on; the node filter goes in on the render
     // thread, at the first baked main walk.
     bakedPassBind(binding);
+    // Flat mode too, before the first track load: still in the front end here, where no track is
+    // being loaded while the push is rewritten.
+    trackBakeInstall();
 
     // Headset only. The per-eye HUD thunks and the billboard fix change what the game
     // draws, and flat mode is the vanilla game in a borderless window.

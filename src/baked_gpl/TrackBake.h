@@ -3,9 +3,13 @@
 // The baked renderer's track: which file GPL loaded, baked once on a worker thread into a
 // baked::Scene (src/baked). docs/audit-2026-09-18/105-baked-renderer-rewrite.md.
 //
-// GPL keeps no file name with the track it loads, so the file is found by its shape: every
-// tracks\<dir>\<dir>.3do whose PRIM size and vertex count match the object GPL draws is a
-// candidate, and the first whose baked vertices also match GPL's first and last 64 is the track.
+// GPL keeps no file name with the track it loads, so trackBakeInstall records the name GPL's
+// track load is called with, and the bake opens tracks\<name>. Its .3do must still have the PRIM
+// size and vertex count of the object GPL draws, and the baked vertices must match GPL's first
+// and last 64. Without a name, or when its file differs, the file is found by its shape: every
+// tracks\<dir>\<dir>.3do with those sizes is a candidate, and the first whose vertices match is
+// the track -- which cannot tell apart directories that share one .3do, such as the day and
+// night versions of a circuit.
 
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +19,13 @@ struct Scene;
 }
 
 namespace gplvr {
+
+// Redirects the one `push offset gpl_trackLoad_fgAction` before bgRequestFGAction so each
+// successful track load records its name. Found through the exports bgRequestFGAction,
+// fileGetHomeDir and fileChDir; refuses, logging why, unless exactly one push qualifies. Call
+// before the first track load. Flat mode too, and whatever rendererType() is, so a renderer
+// switched on later still knows the track.
+void trackBakeInstall();
 
 // Once per main walk, before it, with the scene parameters of the pass (p[0] is the track
 // object). Starts a bake when the object is new, and logs the bake's counts when it lands.
