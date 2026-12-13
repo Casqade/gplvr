@@ -162,10 +162,11 @@ struct Options {
     // A missing line keeps the default here. The VR menu's Controls tab binds them.
     int vrMenuKey = 'M';
 
-    // EVERY HOTKEY BELOW (every option ending in Key) except vrRecentreKey and the camera keys is
-    // a debug control: the VR menu has what each one toggles. Each poll and swallow reads its key
-    // through debugKey(), which is 0 ("no key") while this is off; the keys keep their values, so
-    // the VR menu's Controls tab, Debug subtab, switches them on and off live and rebinds them.
+    // EVERY HOTKEY BELOW (every option ending in Key) except vrRecentreKey, pauseKey and the camera
+    // keys is a debug control: the VR menu has what each one toggles. Each poll and swallow reads
+    // its key through debugKey(), which is 0 ("no key") while this is off; the keys keep their
+    // values, so the VR menu's Controls tab, Debug subtab, switches them on and off live and
+    // rebinds them.
     bool debugKeys = false;
 
     // Mirror tweak mode, for aiming the glasses from the headset. 'M' by default; none disables.
@@ -409,6 +410,13 @@ struct Options {
     // floor rather than at the head -- measured, see STATUS.md -- so without a recentre
     // the view sits a standing height above the driver.
     int vrRecentreKey = '3';
+
+    // Pause and resume the game: a press posts GPL's own Pause key to the game window, so GPL's
+    // keyboard proc handles it exactly as a Pause typed on the keyboard -- GPL refuses it in
+    // multiplayer, and the VR menu's pause rule (QuickMenu.h) treats it as GPL's own pause.
+    // Unbound (none) by default; meant for a wheel button. Not a debug key; VR and flat. Bound
+    // to Pause itself it does nothing, since GPL already has that key.
+    int pauseKey = 0;
 
     // Move the cockpit camera while the key is held, as the VR menu's Camera position does
     // (CameraConfig.h); the viewed car's position is saved when the last one is let go. Unbound

@@ -587,6 +587,8 @@ MenuRow g_rows[] = {
     {"Recenter view", kRowKey, kCommandNone, nullptr, &g_options.vrRecentreKey, nullptr, 0, 0, 0,
      "Recenters your view",
      kTabControls},
+    {"Pause", kRowKey, kCommandNone, nullptr, &g_options.pauseKey, nullptr, 0, 0, 0,
+     "Toggles in-game pause", kTabControls},
     {"Camera forward", kRowKey, kCommandNone, nullptr, &g_options.vrCameraForwardKey, nullptr, 0,
      0, 0,
      "Hold it to move camera forward. Release to save changes",

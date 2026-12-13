@@ -837,6 +837,10 @@ void mirrorTweakExit(const char* why, bool save) {
 
 namespace {
 
+// The Pause key's scan code, for the posted press's lParam. gpl_keyboardWndProc reads only the
+// virtual key for VK_PAUSE: key 19 into its key table, and event 0x1300 on the press.
+constexpr UINT kPauseScanCode = 0x45;
+
 void pollToggle() {
     // The wheels and joysticks, then the camera keys, before any action is asked about
     // (HotkeyBind.h). Each action below fires on its key or its button.
@@ -846,6 +850,20 @@ void pollToggle() {
     // OpenXR's LOCAL space has its origin on the floor, not at the head -- measured,
     // see STATUS.md -- so without this the view starts a standing height too high.
     if (g_options.vr && hotkeyActionPressed(&g_options.vrRecentreKey)) vrRequestRecentre();
+
+    // Pause: GPL's own Pause key, posted to the game window, so GPL's keyboard proc turns it into
+    // its Pause event on the thread that owns its key ring and decides everything after that
+    // (refused in multiplayer, pause or unpause). The VR menu's pause rule then sees a pause GPL
+    // made, as it does for the keyboard's Pause. Either mode.
+    if (hotkeyActionPressed(&g_options.pauseKey)) {
+        int  down = 0;
+        int  up = 0;
+        bool window = quickMenuPostKey(VK_PAUSE, kPauseScanCode, down, up);
+        const char* what = !window     ? "no game window, nothing posted"
+                           : down && up ? "GPL's Pause key posted"
+                                        : "the Pause key post was refused";
+        logf("hotkey: pauseKey -- %s (down %d, up %d)", what, down, up);
+    }
 
     // Pribluda's panel between the head and the seat. Tweak mode is left as it is, so an
     // element being placed can be looked at both ways. A seat panel with no seat published
@@ -2836,8 +2854,8 @@ void loadOptions(const char* fileName) {
     g_options.debugKeys = GetPrivateProfileIntA("gplvr", "debugKeys", 0, path) != 0;
     logf("options: debugKeys=%d (%s)", g_options.debugKeys ? 1 : 0,
          g_options.debugKeys ? "the hotkeys of gplvr.ini are polled"
-                             : "only vrRecentreKey is polled; the VR menu has every setting the "
-                               "others toggle");
+                             : "only the General keys (recentre, pause, camera) are polled; the VR "
+                               "menu has every setting the others toggle");
     vrMenuKeysLoadOptions(path);
 
     logf("build: GPLVR_MIRROR_SKIP_OUT_OF_VIEW=%d (%s) GPLVR_MIRROR_COPY_REBIND=%d",

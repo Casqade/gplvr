@@ -21,6 +21,7 @@ namespace {
 const HotkeyBinding kBindings[] = {
     {"vrMenuKey", "VR menu", &g_options.vrMenuKey, false, true, false},
     {"vrRecentreKey", "Recenter", &g_options.vrRecentreKey, false, false, false},
+    {"pauseKey", "Pause", &g_options.pauseKey, false, false, false},
     {"vrCameraForwardKey", "Camera forward", &g_options.vrCameraForwardKey, false, false, false},
     {"vrCameraBackKey", "Camera back", &g_options.vrCameraBackKey, false, false, false},
     {"vrCameraUpKey", "Camera up", &g_options.vrCameraUpKey, false, false, false},
@@ -109,6 +110,9 @@ bool steersTweakMode(unsigned key) {
 const char* refusal(const HotkeyBinding& binding, unsigned key) {
     if (reservedForAll(key)) return "it works the VR menu or Windows";
     if (binding.modeToggle && steersTweakMode(key)) return "the keyboard setup modes steer with it";
+    // GPL takes the real Pause too, so the posted copy would undo it.
+    if (binding.value == &g_options.pauseKey && key == VK_PAUSE)
+        return "GPL's own Pause key does that already";
     return nullptr;
 }
 
@@ -419,6 +423,8 @@ int hotkeyActionKey(const int* value) {
     const HotkeyBinding* binding = hotkeyBindingOf(value);
     if (!binding) return 0;
     if (value == &g_options.vrRecentreKey) return recentreKey();
+    // Pause from the ini: GPL already acts on the key, and a posted second press would undo it.
+    if (value == &g_options.pauseKey && *value == VK_PAUSE) return 0;
     return binding->debug ? debugKey(*value) : *value;
 }
 
