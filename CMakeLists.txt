@@ -121,6 +121,7 @@ else()
         src/Letterbox.cpp
         src/Log.cpp
         src/LogDir.cpp
+        src/MemoryWalkGuard.cpp
         src/MenuScale.cpp
         src/MirrorCache.cpp
         src/MirrorConfig.cpp

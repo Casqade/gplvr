@@ -28,6 +28,7 @@
 #include "fast_text/FastText.h"
 #include "Interpolation.h"
 #include "Letterbox.h"
+#include "MemoryWalkGuard.h"
 #include "FlatTarget.h"
 #include "GlTrace.h"
 #include "MenuScale.h"
@@ -72,7 +73,9 @@ void settleHeadset(const char* where);
 // The game's thread holds here until the presenter has said whether there is a headset, so
 // the game goes no further than this until the install knows which mode it is installing.
 void settleHeadsetAtRasterizer(HMODULE module) {
-    if (GetProcAddress(module, "polySetDest")) settleHeadset("the rasterizer load");
+    if (!GetProcAddress(module, "polySetDest")) return;
+    memoryWalkRelease("the rasterizer load");
+    settleHeadset("the rasterizer load");
 }
 
 HMODULE WINAPI loadLibraryAHook(LPCSTR name) {
@@ -249,7 +252,14 @@ void raiseTimerResolution() {
 // rasterizer DLL, so we wait for them rather than guessing at timing.
 
 DWORD WINAPI installThread(LPVOID) {
-    // First, so the presenter's answer overlaps the seconds the game takes to reach its
+    // GPL's memBegin reads every committed page of the process once, and a region that another
+    // thread unmaps or frees under it is a crash before the first window. Launching the presenter
+    // adds a mapping and calls CreateProcessW, which can map and unmap memory in this process, and
+    // gplvr-load starts this thread right as memBegin starts, so nothing here runs until the walk
+    // is over. The rasterizer load releases this wait
+    // if the walk never came through gplvr.
+    memoryWalkWait(INFINITE);
+    // Then the presenter, so its answer overlaps the seconds the game takes to reach its
     // rasterizer.
     headsetCheckStart();
     raiseTimerResolution();
@@ -429,6 +439,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
         hookMainModuleImport("GetTopWindow", reinterpret_cast<void*>(&getTopWindowHook), &g_getTopWindow);
         soundGlobalFocusInstall();
         patchDisplaySettingsImports(GetModuleHandleA(nullptr));
+        // Before the install thread exists: it waits on the walk this redirects.
+        memoryWalkGuardInstall();
 
         if (HANDLE thread = CreateThread(nullptr, 0, &installThread, nullptr, 0, nullptr))
             CloseHandle(thread);
