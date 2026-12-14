@@ -98,6 +98,7 @@ else()
         src/CrashGuard.cpp
         src/CursorOverlay.cpp
         src/CarTeam.cpp
+        src/DamageOverlay.cpp
         src/DataRebase.cpp
         src/Discovery.cpp
         src/DrawnMarks.cpp

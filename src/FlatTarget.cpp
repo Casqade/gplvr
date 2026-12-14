@@ -317,6 +317,14 @@ void flatTargetBeginFrame() {
 
 bool flatTargetActive() { return g_state.bound; }
 
+bool flatTargetFrameSize(int& width, int& height) {
+    const State& s = g_state;
+    if (!s.bound || s.width <= 0 || s.height <= 0) return false;
+    width = s.width;
+    height = s.height;
+    return true;
+}
+
 bool flatTargetMapClientPoint(POINT& point) {
     State& s = g_state;
     if (!s.framebuffer || !s.scaled || windowInFrontEnd()) return false;

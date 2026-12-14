@@ -43,12 +43,15 @@ struct Font {
 
 // The fonts are kept by pixel size, and a slot names the one it was last asked for. Every size
 // the menus draw at (vrTextPrebuild) then stays built side by side, so moving between the VR
-// menu, its tweak strips and the radials only re-points a slot and builds nothing.
-constexpr int kFontPool = 4;
+// menu, its tweak strips and the radials only re-points a slot and builds nothing. The menu
+// prebuilds up to five sizes (vrMenuFontPixels) and the damage table adds one, so the pool holds
+// eight: a table drawn every frame while the menu is open must not evict a size the menu is using
+// and rebuild it the next frame.
+constexpr int kFontPool = 8;
 
 Entries g_entries;
 Font    g_pool[kFontPool];
-int     g_slotFont[kVrTextSlots] = {-1, -1};
+int     g_slotFont[kVrTextSlots] = {-1, -1, -1};
 bool    g_reportedFailure = false;
 
 const Font* slotFont(int slot) {

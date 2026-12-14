@@ -37,6 +37,10 @@ void flatTargetSuspend();
 // True while this frame is being drawn off-screen.
 bool flatTargetActive();
 
+// The off-screen frame's size in pixels, while it is bound. For a pass that draws over the
+// finished frame and needs its extent rather than the window's.
+bool flatTargetFrameSize(int& width, int& height);
+
 // Map a point in window client pixels into the frame's own pixels while the frame is scaled
 // into the window (after a monitor move), so clicks on the replay screen's buttons land. False
 // at 1:1 and outside world modes, and the point is then untouched.

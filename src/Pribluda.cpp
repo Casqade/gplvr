@@ -1,5 +1,6 @@
 #include "Pribluda.h"
 
+#include "DamageOverlay.h"
 #include "FrameBudget.h"
 #include "GlInterop.h"
 #include "Hooks.h"
@@ -170,7 +171,18 @@ constexpr const char* kDefaultLayout =
     "[dash]\r\n"
     "; One row: X and Y are its top-left corner, width how far it spreads. Speed, gear and\r\n"
     "; rpm centre themselves in that width, oil sits at its left end and fuel at its right.\r\n"
-    "show = 1\r\nX =0.0290\r\nY =0.2270\r\nwidth = 0.95\r\n";
+    "show = 1\r\nX =0.0290\r\nY =0.2270\r\nwidth = 0.95\r\n"
+    "\r\n"
+    "[damage]\r\n"
+    "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner.\r\n"
+    "show = 1\r\nX =0.0225\r\nY =0.6000\r\n";
+
+// gplvr's own widget on the panel, the damage table (DamageOverlay.h). It is not pribluda's, so it
+// has no field in pribluda's config: its show flag is gplvr's, and its place is where a file
+// written before it existed would not have one, so it gets this one until the layout is saved.
+constexpr int    kPanelDamage = -2;
+constexpr double kDamageDefaultX = 0.0225;
+constexpr double kDamageDefaultY = 0.6000;
 
 typedef unsigned(__cdecl* HudDrawFn)(void*, void*, void*);
 typedef int(__cdecl* GameStateFn)();
@@ -220,6 +232,7 @@ struct Layout {
     Override panel[kPanelCount];
     Override dash;
     Fraction dashWidth;
+    Override damage;
 };
 
 struct Box {
@@ -292,6 +305,12 @@ unsigned char g_dash[kConfigSize];
 // every frame at different text sizes, so with one shared set each would fill its boxes to
 // the other's text. They are exchanged with the live set around the panel draw.
 int g_panelBoxSizes[kBoxSizeCount] = {};
+
+// The damage table's show flag, gplvr's own (pribluda has none for it), and the size its last
+// draw measured in panel texels, for the layout mode's outline.
+unsigned char g_damageShow = 1;
+int           g_damageWidth = 0;
+int           g_damageHeight = 0;
 
 int   g_reportedWidth = -1;
 int   g_reportedHeight = -1;
@@ -420,6 +439,15 @@ void loadLayout() {
     g_layout.dash.x = readFraction("dash", "X");
     g_layout.dash.y = readFraction("dash", "Y");
     g_layout.dashWidth = readFraction("dash", "width");
+
+    // The damage table, with its default place when the file predates it. Saving the layout
+    // writes the section in.
+    g_layout.damage.show = readInt("damage", "show");
+    g_layout.damage.x = readFraction("damage", "X");
+    g_layout.damage.y = readFraction("damage", "Y");
+    if (g_layout.damage.show == kUnset) g_layout.damage.show = 1;
+    if (!g_layout.damage.x.set) g_layout.damage.x = {true, kDamageDefaultX};
+    if (!g_layout.damage.y.set) g_layout.damage.y = {true, kDamageDefaultY};
 
     g_layout.present = true;
     logf("pribluda: panel layout read from %s -- positions are fractions of the panel",
@@ -665,14 +693,17 @@ void setInt(unsigned char* config, int offset, int value) {
     std::memcpy(config + offset, &value, sizeof(value));
 }
 
-// pribluda's own show flag for a panel (-1 for the dash), or null before bind().
+// pribluda's own show flag for a panel (-1 for the dash), or null before bind(). The damage
+// table's is gplvr's.
 unsigned char* liveShow(int panel) {
+    if (panel == kPanelDamage) return &g_damageShow;
     if (!g_prib.config) return nullptr;
     unsigned char* config = static_cast<unsigned char*>(g_prib.config);
     return config + (panel < 0 ? kOffDashShow : kPanels[panel].show);
 }
 
 int& layoutShow(int panel) {
+    if (panel == kPanelDamage) return g_layout.damage.show;
     return panel < 0 ? g_layout.dash.show : g_layout.panel[panel].show;
 }
 
@@ -691,6 +722,7 @@ bool setLiveShow(int panel, int show) {
     unsigned char value = show ? 1 : 0;
     if (*flag == value) return false;
     *flag = value;
+    if (panel == kPanelDamage) return true;
     unsigned char* config = static_cast<unsigned char*>(g_prib.config);
     if (value && isBoard(panel) && config[kOffOverlayBoards]) {
         for (int board : kBoardPanels) {
@@ -705,7 +737,9 @@ bool setLiveShow(int panel, int show) {
 // pribluda's own flags when gplvr binds, as pribluda's loader writes PRIBLUDA.INI's, and again
 // when the layout is reset. A widget without a line keeps PRIBLUDA.INI's state.
 void applyStartState() {
-    if (!g_layout.present || !g_prib.config) return;
+    if (!g_layout.present) return;
+    g_damageShow = g_layout.damage.show ? 1 : 0;
+    if (!g_prib.config) return;
     char text[256] = {};
     int  used = 0;
     for (int panel = -1; panel < kPanelCount; ++panel) {
@@ -804,6 +838,7 @@ constexpr Element kElements[] = {
     {"tyre patch", 2, 2, 3, -1, -1},
     {"fps", 6, 5, 4, -1, -1},
     {"dash", -1, -1, -1, -1, -1},
+    {"damage", kPanelDamage, -1, -1, -1, -1},
 };
 constexpr int kElementCount = sizeof(kElements) / sizeof(kElements[0]);
 constexpr int kPanelTyres = 1;
@@ -850,7 +885,10 @@ bool keyHeld(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
 // when the tyres themselves are hidden, so the patch then moves that pair.
 bool elementPosition(int element, Fraction*& x, Fraction*& y) {
     int panel = kElements[element].panel;
-    if (panel < 0) {
+    if (panel == kPanelDamage) {
+        x = &g_layout.damage.x;
+        y = &g_layout.damage.y;
+    } else if (panel < 0) {
         x = &g_layout.dash.x;
         y = &g_layout.dash.y;
     } else {
@@ -889,6 +927,16 @@ bool elementSelectable(int element) {
 // the tallest of its three boxes.
 bool elementBox(int element, int width, int height, Box& box) {
     const Element& e = kElements[element];
+    if (e.panel == kPanelDamage) {
+        Fraction* x = nullptr;
+        Fraction* y = nullptr;
+        if (!elementPosition(element, x, y)) return false;
+        box.x = toPixels(*x, width);
+        box.y = toPixels(*y, height);
+        box.width = g_damageWidth > kOutlineMinSize ? g_damageWidth : kOutlineMinSize;
+        box.height = g_damageHeight > kOutlineMinSize ? g_damageHeight : kOutlineMinSize;
+        return true;
+    }
     if (e.panel < 0) {
         box = dashArea(width, height);
         static const int kRowHeights[] = {17, 19, 21};  // speed, oil, fuel
@@ -980,7 +1028,7 @@ bool startStateChanged() {
         unsigned char* flag = liveShow(panel);
         if (show != kUnset && flag && (*flag ? 1 : 0) != show) return true;
     }
-    return false;
+    return (g_damageShow ? 1 : 0) != g_layout.damage.show;
 }
 
 // WritePrivateProfileString replaces each value in place, so the file's comments and order
@@ -1004,6 +1052,9 @@ void saveLayout() {
     writeFraction("dash", "Y", g_layout.dash.y, written, failed, error);
     writeFraction("dash", "width", g_layout.dashWidth, written, failed, error);
     writeShow("dash", "show", -1, written, failed, error);
+    writeFraction("damage", "X", g_layout.damage.x, written, failed, error);
+    writeFraction("damage", "Y", g_layout.damage.y, written, failed, error);
+    writeShow("damage", "show", kPanelDamage, written, failed, error);
     g_tweak.moved = false;
     if (failed) {
         logf("pribluda: %d of %d HUD values could not be written to %s (error %lu) -- the "
@@ -1100,6 +1151,22 @@ void drawTweakOutline(const GlFunctions& gl, int width, int height) {
         gl.vertex2f(right, bottom);
         gl.vertex2f(left, bottom);
         gl.end();
+    }
+}
+
+// The damage table at its place on the panel, at the panel's text size, on the same backdrop
+// opacity as pribluda's boxes. Only with the layout file, whose fractions are what place it.
+void drawDamage(const GlFunctions& gl, int width, int height) {
+    if (!g_layout.present || !g_damageShow) return;
+    int x = toPixels(g_layout.damage.x, width);
+    int y = toPixels(g_layout.damage.y, height);
+    int font = static_cast<int>(kPanelFontShare * static_cast<float>(width) + 0.5f);
+    int drawnWidth = 0;
+    int drawnHeight = 0;
+    if (damageOverlayDrawPanel(gl, width, height, x, y, font, g_options.vrHudBackdropOpacity,
+                               drawnWidth, drawnHeight)) {
+        g_damageWidth = drawnWidth;
+        g_damageHeight = drawnHeight;
     }
 }
 
@@ -1223,6 +1290,10 @@ void pribludaDrawHud() {
         *g_prib.fps.calls = savedFpsCalls;
         swapBoxSizes();
         InterlockedExchange(&g_drawingHud, 0);
+
+        // gplvr's own widget, after pribluda's passes so it sits over them, and before the
+        // outline, which is drawn round what it measured.
+        drawDamage(gl, width, height);
 
         // After the swap back, so g_panelBoxSizes holds what this draw measured.
         frameBudgetSwitch(kSpanPanelOutline);
@@ -1428,7 +1499,12 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
     int      panel = kElements[element].panel;
     Fraction fileX;
     Fraction fileY;
-    if (panel < 0) {
+    if (panel == kPanelDamage) {
+        fileX = readFraction("damage", "X");
+        fileY = readFraction("damage", "Y");
+        if (!fileX.set) fileX = {true, kDamageDefaultX};
+        if (!fileY.set) fileY = {true, kDamageDefaultY};
+    } else if (panel < 0) {
         fileX = readFraction("dash", "X");
         fileY = readFraction("dash", "Y");
     } else {

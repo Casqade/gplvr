@@ -3,6 +3,7 @@
 #include "fast_text/FastText.h"
 #include "baked_gpl/BakedPass.h"
 #include "baked_gpl/TrackBake.h"
+#include "DamageOverlay.h"
 #include "DataRebase.h"
 #include "DrawnMarks.h"
 #include "FlatFrames.h"
@@ -620,6 +621,8 @@ void reportOncePerSecond() {
     if (vrInputFormatStatus(input, sizeof(input))) logf("%s", input);
     char menu[320] = {};
     if (vrMenuFormatStatus(menu, sizeof(menu))) logf("%s", menu);
+    char damage[320] = {};
+    if (damageFormatStatus(damage, sizeof(damage))) logf("%s", damage);
     char quick[640] = {};
     if (quickMenuFormatStatus(quick, sizeof(quick))) logf("%s", quick);
     char replay[1000] = {};
@@ -1326,6 +1329,9 @@ int __cdecl screenDisplayHook(void* surface) {
     // vrHudMode 0 draws no panel (pribludaDrawHud returns first), so the presenter drops
     // the headset's quad. pribluda's own monitor HUD is pribluda's, in every mode.
     frameBudgetSwitch(kSpanPanel);
+    // The player's damage record, read once a frame so a change heats the table whether or not
+    // this frame draws it. Before the panel, which draws it in VR.
+    damageOverlaySample();
     pribludaDrawHud();
     glTraceStepIfStarted("present hook: pribluda's HUD panel");
 
@@ -1640,6 +1646,10 @@ int __cdecl screenDisplayHook(void* surface) {
     // that would set the flag is swallowed by DirectInput's subclass.
     //
     bool background = !keepDrawingWhileUnfocused() && !windowHasFocus();
+
+    // Flat mode's damage table, over the finished frame in whatever framebuffer it is in (the
+    // window's, or FlatTarget's until the swap). VR shows it on the Pribluda panel instead.
+    damageOverlayDrawFlat();
 
     // Every stampDraw of the frame has been issued, so anything the fast text path still has
     // batched is drawn now -- before roglv2 presents, and after everything GPL drew over it.
@@ -2825,6 +2835,8 @@ void loadOptions(const char* fileName) {
         g_options.flatRendererType = 0;
     g_options.flatOffscreenFrame =
         GetPrivateProfileIntA("gplvr", "flatOffscreenFrame", 0, path) != 0;
+    g_options.flatDamageOverlay =
+        GetPrivateProfileIntA("gplvr", "flatDamageOverlay", 1, path) != 0;
     GetPrivateProfileStringA("gplvr", "vrRenderScale", "1.0", text, sizeof(text), path);
     g_options.vrRenderScale = static_cast<float>(atof(text));
 
@@ -2957,6 +2969,10 @@ void loadOptions(const char* fileName) {
              ? "flat world frames are drawn off-screen and copied into the window at the swap; "
                "watch the `flat frame:` lines"
              : "flat world frames are drawn straight into the window");
+    logf("options: flatDamageOverlay=%d (%s)", g_options.flatDamageOverlay ? 1 : 0,
+         g_options.flatDamageOverlay
+             ? "flat mode shows the player car's damage table at the left edge while driving"
+             : "no damage table in flat mode");
     logf("options: exitMode=%d (%s)", g_options.exitMode,
          g_options.exitMode == 0   ? "vanilla: the credits roll, Alt+F4 and Close do nothing"
          : g_options.exitMode == 1 ? "no credits; Alt+F4 and Close do nothing"

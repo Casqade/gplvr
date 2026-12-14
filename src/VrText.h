@@ -29,10 +29,13 @@
 namespace gplvr {
 
 // Two sizes live at once, because a menu wants a body size and a smaller line of help and
-// rebuilding the lists between them every frame would cost two GDI font builds a frame.
+// rebuilding the lists between them every frame would cost two GDI font builds a frame. The
+// damage table (DamageOverlay.h) has a slot of its own: it draws every frame at the panel's or
+// the window's size, while the menu is open too.
 enum VrTextSlot {
     kVrTextBody = 0,
     kVrTextSmall,
+    kVrTextOverlay,
     kVrTextSlots,
 };
 

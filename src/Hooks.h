@@ -772,6 +772,11 @@ struct Options {
     // window moved to another monitor mid-race gets the frame scaled rather than cropped.
     bool flatOffscreenFrame = false;
 
+    // Flat mode: the player car's damage table (DamageOverlay.h) over the frame at the left edge
+    // while driving. In VR the table is a widget on the Pribluda panel instead, placed and shown
+    // from gplvr_pribluda.ini's [damage] section like the others.
+    bool flatDamageOverlay = true;
+
     // Multiply the runtime's RECOMMENDED per-eye render size.
     //
     // 1.0 keeps the recommendation, which for a Pico 4 is around 3172x3172. Below 1.0

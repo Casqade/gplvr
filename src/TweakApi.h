@@ -59,6 +59,10 @@ enum class TweakTarget : int32_t {
     // selected direction only. Each direction has one axis, named after the stick that moves
     // it: X for right, Y for up and for forward. A Reset with index -1 is the whole camera.
     Camera,
+    // The player car's damage record (DamageOverlay.h), one field at a time: an index is a
+    // DamageField, and Y is its level. Nothing is saved -- an edit is the car's state, live --
+    // so Commit does nothing and leaving the mode asks no question.
+    Damage,
     Count,
 };
 

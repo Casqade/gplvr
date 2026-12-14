@@ -2,6 +2,7 @@
 
 #include "BuildStamp.h"
 #include "CameraConfig.h"
+#include "DamageOverlay.h"
 #include "DataRebase.h"
 #include "HeadAudio.h"
 #include "Hooks.h"
@@ -258,6 +259,9 @@ enum class Mode {
     HudTweak,
     PanelTweak,
     CameraTweak,
+    // The player car's damage record, one part at a time. Its edits are the car's live state and
+    // have no file, so leaving it asks nothing.
+    DamageTweak,
     // "Save changes?" on the way out of a tweak mode that changed something. Its own mode
     // rather than a flag, because while it is up the tweak mode's bindings must not run --
     // the stick answering the question must not also be moving the thing being asked about.
@@ -369,6 +373,7 @@ enum RowCommand {
     kCommandHudTweak,
     kCommandPanelTweak,
     kCommandCameraTweak,
+    kCommandDamageTweak,
     kCommandSaveSettings,
     kCommandResetSettings,
 };
@@ -491,6 +496,10 @@ MenuRow g_rows[] = {
     {"Mirror setup", kRowAction, kCommandMirrorTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Enter mirror tweaking mode to tune car mirrors", kTabCockpit, nullptr,
      mirrorSetupAvailable},
+    {"Car damage", kRowAction, kCommandDamageTweak, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Damage or repair your car\n"
+     "Suspension is level-only: a bent toe or camber needs a car Reset",
+     kTabCockpit, nullptr, damageEditAvailable},
     // vrHudMode: 0 off, 1 fixed in the car, 2 head-locked.
     {"Pribluda mode", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudMode, nullptr, 0,
      2, 1,
@@ -1287,7 +1296,8 @@ Surface hudPanelSurface();
 
 bool tweakMode() {
     return g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::HudTweak ||
-           g_state.mode == Mode::PanelTweak || g_state.mode == Mode::CameraTweak;
+           g_state.mode == Mode::PanelTweak || g_state.mode == Mode::CameraTweak ||
+           g_state.mode == Mode::DamageTweak;
 }
 
 Surface drawnSurface() {
@@ -1340,8 +1350,10 @@ bool tweakPanelPlacement(const HudPlacement*& placement, int32_t& space, int& te
     bool sized =
         pribludaPanelSize(texelWidth, texelHeight) && texelWidth > 0 && texelHeight > 0;
     // Camera position hangs where mirror setup does, for the same reason: what is being
-    // adjusted is the world in front of the driver, and the quad must stay out of it.
-    if (g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak) {
+    // adjusted is the world in front of the driver, and the quad must stay out of it. Car damage
+    // too: a driver editing it while driving needs the road clear.
+    if (g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak ||
+        g_state.mode == Mode::DamageTweak) {
         if (!sized) {
             texelWidth = kStripCanvasWidth;
             texelHeight = kStripCanvasHeight;
@@ -1838,6 +1850,13 @@ void runCommand(int command) {
             }
             enterMode(Mode::CameraTweak, g_state.hand);
             break;
+        case kCommandDamageTweak:
+            if (!damageEditAvailable()) {
+                notice("Car damage can only be edited while driving");
+                break;
+            }
+            enterMode(Mode::DamageTweak, g_state.hand);
+            break;
         case kCommandSaveSettings:
             saveSettings();
             break;
@@ -2205,6 +2224,7 @@ TweakTarget targetOf(Mode mode) {
         case Mode::HudTweak: return TweakTarget::HudElement;
         case Mode::PanelTweak: return TweakTarget::HudPanel;
         case Mode::CameraTweak: return TweakTarget::Camera;
+        case Mode::DamageTweak: return TweakTarget::Damage;
         default: return TweakTarget::None;
     }
 }
@@ -2492,6 +2512,18 @@ void tweakSummary(Mode mode, char* out, size_t size) {
                             cameraConfigDirectionName(selected), cameraConfigValue(selected));
             break;
         }
+        // The part and its level, or why it cannot be changed now: the table above shows the
+        // whole car, and this says what the stick is about to do.
+        case Mode::DamageTweak: {
+            int         field = damageSelected();
+            const char* why = damageFieldRefusal(field);
+            if (why)
+                _snprintf_s(out, size, _TRUNCATE, "%s: %s", damageFieldName(field), why);
+            else
+                _snprintf_s(out, size, _TRUNCATE, "Car damage: %s %d of %d", damageFieldName(field),
+                            damageFieldValue(field), damageFieldMax(field));
+            break;
+        }
         default:
             out[0] = '\0';
             break;
@@ -2628,6 +2660,12 @@ void enterMode(Mode mode, int hand) {
                  "trigger picks X/Y/Z, stick moves along it, stick click resets, grip leaves");
             break;
         }
+        case Mode::DamageTweak:
+            logf("vr menu: car damage from the %s hand -- %s",
+                 hand == kHandLeft ? "left" : "right",
+                 "trigger/A pick a part, stick changes it, B repairs it, stick click repairs the "
+                 "car, grip leaves");
+            break;
         default:
             break;
     }
@@ -2719,6 +2757,7 @@ const char* modeName(Mode mode) {
         case Mode::HudTweak: return "Pribluda layout";
         case Mode::PanelTweak: return "Pribluda position";
         case Mode::CameraTweak: return "camera position";
+        case Mode::DamageTweak: return "car damage";
         default: return "the menu";
     }
 }
@@ -3613,6 +3652,14 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             add("%s click: reset camera position", stick);
             add("%s: go back to VR menu", grip);
             break;
+        case Mode::DamageTweak:
+            add("%s / %s: next / previous part", trigger, controlName(kInputPrimary));
+            add("%s up/down: more/less damage on the selected part", stick);
+            add("%s: repair the selected part", controlName(kInputSecondary));
+            add("%s click: repair the whole car", stick);
+            add("Suspension is level-only: a bent toe or camber needs a car Reset");
+            add("%s: go back to VR menu", grip);
+            break;
         default:
             break;
     }
@@ -3731,6 +3778,19 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
         float most = g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak
                          ? h
                          : h * 0.55f;
+
+        // Car damage: the whole table at the top, the selected part marked, on a backdrop of its
+        // own -- the quad hangs where the Pribluda panel does by default, over its widgets -- and
+        // the band takes what is left below it.
+        if (g_state.mode == Mode::DamageTweak) {
+            float tableWidth = 0.0f;
+            float tableHeight = 0.0f;
+            float margin = kHelpMargin;
+            damageOverlayDrawTable(gl, kVrTextSmall, margin, margin, damageSelected(), 0.85f,
+                                   tableWidth, tableHeight);
+            most = h - (tableHeight + margin * 2.0f);
+            if (most < readout) most = readout;
+        }
         if (readout + hints > most) hints = most - readout;
         if (hints < 0.0f) hints = 0.0f;
         float bandHeight = readout + hints;
@@ -4119,6 +4179,14 @@ void buildCanvasSignature(char* out, size_t size, int width, int height) {
                         "%s|%08X|%08X", summary, footer, hudTweakHash(width, height));
             return;
         }
+        // The damage table changes with the car and while its heat fades, with nothing else on
+        // the canvas moving.
+        if (g_state.mode == Mode::DamageTweak) {
+            _snprintf_s(out + written, size - static_cast<size_t>(written), _TRUNCATE,
+                        "%s|%08X|%08X", summary, footer,
+                        damageOverlayPictureVersion(static_cast<int>(kMenuRebuildHz)));
+            return;
+        }
         _snprintf_s(out + written, size - static_cast<size_t>(written), _TRUNCATE, "%s|%08X",
                     summary, footer);
         return;
@@ -4206,6 +4274,12 @@ void vrMenuPoll() {
         logf("vr menu: mirror setup closed -- %s", mirrorVanilla()
                                                        ? "Mirrors mode is Vanilla"
                                                        : "the car has no glasses to aim");
+        enterMode(Mode::Menu, state.hand);
+    }
+    // Car damage loses its record off the driving screen (the garage, the pause menu).
+    if (state.mode == Mode::DamageTweak && !frontEnd && !damageEditAvailable() &&
+        state.hand >= 0 && state.hand < kHands) {
+        logf("vr menu: car damage closed -- the player's damage record is not readable now");
         enterMode(Mode::Menu, state.hand);
     }
 
@@ -4341,7 +4415,8 @@ void vrMenuPoll() {
             // So: nothing changed, leave silently. Something changed, ask -- because the
             // adjustment stays live either way and "did that get saved?" is not a question a
             // driver should have to answer by quitting and looking.
-            int changed = snapshotChanged();
+            // Car damage has nothing to save: every edit already is the car.
+            int changed = state.mode == Mode::DamageTweak ? 0 : snapshotChanged();
             if (!changed) {
                 enterMode(Mode::Menu, state.hand);
             } else {
@@ -4845,6 +4920,7 @@ bool vrMenuFormatStatus(char* out, size_t size) {
         case Mode::HudTweak: modeName = "HUD tweak"; break;
         case Mode::PanelTweak: modeName = "panel tweak"; break;
         case Mode::CameraTweak: modeName = "camera tweak"; break;
+        case Mode::DamageTweak: modeName = "car damage"; break;
         case Mode::Confirm: modeName = "save changes?"; break;
         case Mode::Reset: modeName = "reset what?"; break;
         case Mode::Help: modeName = "help"; break;
