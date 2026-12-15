@@ -1,5 +1,6 @@
 #include "TaskRate.h"
 
+#include "DamagePhysics.h"
 #include "Log.h"
 #include "TickClock.h"
 
@@ -96,6 +97,9 @@ void __cdecl bgSleepHook() {
     // on the way into the sleep, and again on the way out for a tick counted while it slept.
     if (g_api.getBGCount) tickClockNote(g_api.getBGCount(), now.QuadPart);
 
+    // The step is over and the next one has not started: the VR menu's edits to the car go in.
+    damageSimTick();
+
     if (g_api.bgSleep) g_api.bgSleep();
 
     QueryPerformanceCounter(&now);
@@ -173,6 +177,8 @@ void taskRateBind(const ModuleImage* image) {
          "which is what decides whether a higher sim rate is possible.",
          patched, sites.size());
 }
+
+bool taskRateBgHooked() { return g_api.dutyHooked; }
 
 int taskRateSimHz() {
     if (!g_api.resolved) return 0;

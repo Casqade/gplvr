@@ -1,7 +1,6 @@
 #include "TweakApi.h"
 
 #include "CameraConfig.h"
-#include "DamageOverlay.h"
 #include "Hooks.h"
 #include "Log.h"
 #include "MirrorConfig.h"
@@ -310,8 +309,21 @@ TweakRange hudElementRange(TweakAxis axis, int32_t index) {
     float      y = 0.0f;
 
     if (axis == TweakAxis::Size) {
-        // The dash's width. It is the only element with a size of its own; everything else
-        // is as big as the text pribluda last drew into it.
+        // The damage table's text, when it is the element. Otherwise the dash's width: those two
+        // have a size of their own, and everything else is as big as the text pribluda last drew
+        // into it.
+        float text = pribludaElementTextSize(element);
+        if (text >= 0.0f) {
+            range.exists = true;
+            range.minimum = 0.5f;
+            range.maximum = 4.0f;
+            range.rate = 1.0f;
+            range.step = 0.05f;
+            range.current = text;
+            range.defaultValue = text;
+            range.unit = "x the panel's text";
+            return range;
+        }
         const float width = pribludaDashWidth();
         if (width < 0.0f) return range;
         range.exists = true;
@@ -393,7 +405,7 @@ bool applyHudElement(const TweakCommand& command) {
             return true;
         }
         case TweakAction::Reset: {
-            const bool changed = pribludaElementResetPosition(element);
+            const bool changed = pribludaElementReset(element);
             if (changed) {
                 logf("tweak: HUD element '%s' back to where gplvr_pribluda.ini puts it",
                      pribludaElementName(element));
@@ -429,7 +441,10 @@ bool applyHudElement(const TweakCommand& command) {
     float value = range.current;
     if (!resolveScalar(command, range, value)) return false;
 
-    if (command.axis == TweakAxis::Size) return pribludaSetDashWidth(value);
+    if (command.axis == TweakAxis::Size)
+        return pribludaElementTextSize(element) >= 0.0f
+                   ? pribludaElementSetTextSize(element, value)
+                   : pribludaSetDashWidth(value);
     if (command.axis == TweakAxis::Show)
         return pribludaElementSetShow(element, value >= 0.5f ? 1 : 0);
 
@@ -727,88 +742,6 @@ bool applyCamera(const TweakCommand& command) {
     return true;
 }
 
-// -- the player car's damage ----------------------------------------------------------------------
-//
-// One field at a time, the selected one for index -1. The levels are whole numbers, so a stick's
-// Rate is handed to damageFieldNudge, which accumulates it per field; a Reset on the Y axis repairs
-// the selected part, a Reset on no axis the whole car.
-
-int damageIndex(int32_t index) { return index >= 0 ? static_cast<int>(index) : damageSelected(); }
-
-TweakRange damageRange(TweakAxis axis, int32_t index) {
-    TweakRange range;
-    int        field = damageIndex(index);
-    if (axis != TweakAxis::Y || field < 0 || field >= kDamageFieldCount) return range;
-    int value = damageFieldValue(field);
-    if (value < 0) return range;
-    range.exists = true;
-    range.minimum = 0.0f;
-    range.maximum = static_cast<float>(damageFieldMax(field));
-    range.current = static_cast<float>(value);
-    range.defaultValue = 0.0f;
-    range.step = 1.0f;
-    // A third of the range a second: the engine's 63 steps in three seconds, a 0..3 field in one.
-    range.rate = field == kDamageEngine ? 21.0f : 3.0f;
-    return range;
-}
-
-bool applyDamage(const TweakCommand& command) {
-    switch (command.action) {
-        case TweakAction::Commit:
-            // The record is the car; there is no file to write.
-            clearRefusal();
-            return true;
-        case TweakAction::Toggle:
-            return refuse("damage has no on/off axis to toggle");
-        case TweakAction::Select:
-        case TweakAction::SelectNext:
-        case TweakAction::SelectPrevious: {
-            int before = damageSelected();
-            if (command.action == TweakAction::Select) {
-                if (command.index < 0 || command.index >= kDamageFieldCount)
-                    return refuse("there is no damage field with that index");
-                damageSelect(static_cast<int>(command.index));
-            } else {
-                damageSelectStep(command.action == TweakAction::SelectNext ? 1 : -1);
-            }
-            clearRefusal();
-            return damageSelected() != before;
-        }
-        case TweakAction::Reset: {
-            if (command.axis == TweakAxis::None && command.index < 0) {
-                if (!damageRepairAll()) return refuse("nothing on the car could be repaired");
-                clearRefusal();
-                return true;
-            }
-            int         field = damageIndex(command.index);
-            const char* why = damageFieldRefusal(field);
-            if (why) return refuse(why);
-            bool changed = damageFieldSet(field, 0);
-            if (changed) clearRefusal();
-            return changed;
-        }
-        default:
-            break;
-    }
-
-    int         field = damageIndex(command.index);
-    const char* why = damageFieldRefusal(field);
-    if (why) return refuse(why);
-    TweakRange range = damageRange(command.axis, command.index);
-    if (!range.exists) return false;
-    bool changed = false;
-    if (command.mode == TweakMode::Rate) {
-        if (command.seconds <= 0.0f) return false;
-        changed = damageFieldNudge(field, command.value * range.rate * command.seconds);
-    } else {
-        float value = command.mode == TweakMode::Absolute ? command.value
-                                                          : range.current + command.value;
-        changed = damageFieldSet(field, static_cast<int>(value + (value < 0.0f ? -0.5f : 0.5f)));
-    }
-    if (changed) clearRefusal();
-    return changed;
-}
-
 // -- the default controller mapping ---------------------------------------------------------
 //
 // EVERY row here is provisional. The user asked for the API first and the feel later, and
@@ -862,13 +795,14 @@ const TweakBinding kHudElementBindings[] = {
     {TweakTarget::HudElement, TweakInputAxis::PointerV, TweakInputButton::None,
      TweakInputButton::Squeeze, TweakAxis::Y, TweakAction::None, TweakMode::Absolute, 1.0f,
      "HOLD the grip: the pointer drags the selected readout"},
-    // The dash's size, and this is one of the two bindings left open. It shares the
-    // trigger with Select below, so pressing the trigger to start sizing also selects
-    // whatever the pointer happened to be over -- harmless, because selecting changes
-    // nothing, but it is the reason this row is marked undecided rather than settled.
+    // The dash's or the damage table's size, and this is one of the two bindings left open. It
+    // shares the trigger with Select below, so pressing the trigger to start sizing also selects
+    // whatever the pointer happened to be over -- harmless, because selecting changes nothing,
+    // but it is the reason this row is marked undecided rather than settled.
     {TweakTarget::HudElement, TweakInputAxis::StickY, TweakInputButton::None,
      TweakInputButton::Trigger, TweakAxis::Size, TweakAction::None, TweakMode::Rate, 1.0f,
-     "UNDECIDED -- trigger held: stick forward/back widens/narrows the dash readout"},
+     "UNDECIDED -- trigger held: stick forward/back widens/narrows the dash readout, or makes the "
+     "selected damage table bigger/smaller"},
     {TweakTarget::HudElement, TweakInputAxis::StickX, TweakInputButton::None,
      TweakInputButton::None, TweakAxis::X, TweakAction::None, TweakMode::Rate, 1.0f,
      "stick left and right moves the selected readout"},
@@ -932,25 +866,6 @@ const TweakBinding kCameraBindings[] = {
      "stick click: the camera back to where GPL puts it"},
 };
 
-// The trigger walks the parts the way it walks the camera's directions; the stick changes the
-// selected one.
-const TweakBinding kDamageBindings[] = {
-    {TweakTarget::Damage, TweakInputAxis::StickY, TweakInputButton::None, TweakInputButton::None,
-     TweakAxis::Y, TweakAction::None, TweakMode::Rate, 1.0f,
-     "stick forward: more damage on the selected part, back: less"},
-    {TweakTarget::Damage, TweakInputAxis::None, TweakInputButton::Trigger, TweakInputButton::None,
-     TweakAxis::None, TweakAction::SelectNext, TweakMode::Absolute, 1.0f, "trigger: the next part"},
-    {TweakTarget::Damage, TweakInputAxis::None, TweakInputButton::Primary, TweakInputButton::None,
-     TweakAxis::None, TweakAction::SelectPrevious, TweakMode::Absolute, 1.0f,
-     "A or X: the previous part"},
-    {TweakTarget::Damage, TweakInputAxis::None, TweakInputButton::Secondary,
-     TweakInputButton::None, TweakAxis::Y, TweakAction::Reset, TweakMode::Absolute, 1.0f,
-     "B or Y: repair the selected part"},
-    {TweakTarget::Damage, TweakInputAxis::None, TweakInputButton::StickClick,
-     TweakInputButton::None, TweakAxis::None, TweakAction::Reset, TweakMode::Absolute, 1.0f,
-     "stick click: repair the whole car"},
-};
-
 }  // namespace
 
 bool tweakApply(const TweakCommand& command) {
@@ -959,7 +874,6 @@ bool tweakApply(const TweakCommand& command) {
         case TweakTarget::HudElement: return applyHudElement(command);
         case TweakTarget::HudPanel: return applyHudPanel(command);
         case TweakTarget::Camera: return applyCamera(command);
-        case TweakTarget::Damage: return applyDamage(command);
         default:
             return refuse("a command arrived with no target -- the binding table has a "
                           "row that was never filled in");
@@ -972,7 +886,6 @@ TweakRange tweakRange(TweakTarget target, TweakAxis axis, int32_t index) {
         case TweakTarget::HudElement: return hudElementRange(axis, index);
         case TweakTarget::HudPanel: return panelRange(axis);
         case TweakTarget::Camera: return cameraRange(axis, index);
-        case TweakTarget::Damage: return damageRange(axis, index);
         default: return TweakRange{};
     }
 }
@@ -983,7 +896,6 @@ const char* tweakTargetName(TweakTarget target) {
         case TweakTarget::HudElement: return "HUD element";
         case TweakTarget::HudPanel: return "HUD panel";
         case TweakTarget::Camera: return "camera";
-        case TweakTarget::Damage: return "car damage";
         default: return "nothing";
     }
 }
@@ -1017,7 +929,6 @@ const char* tweakPageName(TweakTarget target) {
 void tweakModeEntered(TweakTarget target) {
     if (target == TweakTarget::Mirror) g_mirrorPage = kMirrorPageAim;
     if (target == TweakTarget::Camera) cameraConfigSelect(kCameraForward);
-    if (target == TweakTarget::Damage) damageSelect(kDamageEngine);
 }
 
 int32_t tweakIndexCount(TweakTarget target) {
@@ -1026,7 +937,6 @@ int32_t tweakIndexCount(TweakTarget target) {
         case TweakTarget::Mirror: return mirrorConfigGlassCount();
         case TweakTarget::HudPanel: return 1;
         case TweakTarget::Camera: return kCameraDirections;
-        case TweakTarget::Damage: return kDamageFieldCount;
         default: return 0;
     }
 }
@@ -1036,7 +946,6 @@ const char* tweakIndexName(TweakTarget target, int32_t index) {
         return pribludaElementName(static_cast<int>(index));
     if (target == TweakTarget::Mirror) return mirrorConfigGlassName(static_cast<int>(index));
     if (target == TweakTarget::Camera) return cameraConfigDirectionName(static_cast<int>(index));
-    if (target == TweakTarget::Damage) return damageFieldName(static_cast<int>(index));
     return tweakTargetName(target);
 }
 
@@ -1045,7 +954,6 @@ int32_t tweakSelected(TweakTarget target) {
     if (target == TweakTarget::Mirror) return mirrorConfigSelected();
     if (target == TweakTarget::HudPanel) return 0;
     if (target == TweakTarget::Camera) return cameraConfigSelected();
-    if (target == TweakTarget::Damage) return damageSelected();
     return -1;
 }
 
@@ -1054,8 +962,6 @@ bool tweakIndexUsable(TweakTarget target, int32_t index) {
         return pribludaElementUsable(static_cast<int>(index));
     if (target == TweakTarget::Mirror) return index >= 0 && index < mirrorConfigGlassCount();
     if (target == TweakTarget::Camera) return index >= 0 && index < kCameraDirections;
-    if (target == TweakTarget::Damage)
-        return index >= 0 && index < kDamageFieldCount && !damageFieldRefusal(static_cast<int>(index));
     return index == 0 && tweakIndexCount(target) == 1;
 }
 
@@ -1075,9 +981,6 @@ const TweakBinding* tweakDefaultBindings(TweakTarget target, int32_t& count) {
         case TweakTarget::Camera:
             count = static_cast<int32_t>(sizeof(kCameraBindings) / sizeof(kCameraBindings[0]));
             return kCameraBindings;
-        case TweakTarget::Damage:
-            count = static_cast<int32_t>(sizeof(kDamageBindings) / sizeof(kDamageBindings[0]));
-            return kDamageBindings;
         default:
             count = 0;
             return nullptr;

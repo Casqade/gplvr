@@ -1,6 +1,7 @@
 #include "DamageOverlay.h"
 
-#include "DataRebase.h"
+#include "CodeProbe.h"
+#include "DamagePhysics.h"
 #include "FlatTarget.h"
 #include "Hooks.h"
 #include "Log.h"
@@ -10,9 +11,9 @@
 
 #include <windows.h>
 
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace gplvr {
@@ -20,29 +21,12 @@ namespace {
 
 // -- where the record is -------------------------------------------------------------------------
 //
-// gplc67.exe addresses (IDA primary), report 114. Code does not move between the known links of
-// 1.2.0.2 (DataRebase.h), so the functions are read where the IDB has them; the globals they name
-// are taken from their own operands and checked against rebase() of the IDB's address.
-
-constexpr uintptr_t kImageBase = 0x00400000;
-
-struct Probe {
-    uintptr_t   at;
-    const char* name;
-    // The bytes as IDA shows them, `??` for the operand being read.
-    const char* bytes;
-    // Where the imm32 sits in them, or -1 for a layout check that reads nothing.
-    int         operand;
-    // The IDB's address for what the operand names: rebase() of it must agree. 0 for an operand
-    // that is a plain number, which is then compared with `expected`.
-    uintptr_t   reference;
-    uintptr_t   expected;
-};
+// gplc67.exe addresses, report 114.
 
 // The record's layout: every accessor the table depends on, checked up to the shift and mask that
 // fix its bits. None of these reads anything; a mismatch means the bits are not where report 114
 // put them.
-constexpr Probe kLayout[] = {
+constexpr CodeProbe kLayout[] = {
     {0x0044ED30, "gpl_damageEngineGet (d3 0..5)",
      "83 EC 08 8B 44 24 0C C7 44 24 04 00 00 00 00 8B 48 0C 83 E1 3F", -1, 0, 0},
     {0x0044EE70, "gpl_damageBodyGet (d1 0..25, 2 bits each)",
@@ -87,7 +71,7 @@ enum ResolvedSlot {
     kAtCount,
 };
 
-constexpr Probe kOperands[kAtCount] = {
+constexpr CodeProbe kOperands[kAtCount] = {
     // (i*3*64 + i)*8 = i*1544: the stride is in the shape of the code, not in an operand.
     {0x0046B990, "gpl_carLiveGet", "8B 44 24 04 8D 0C 40 C1 E1 06 03 C8 8D 04 CD ?? ?? ?? ?? C3", 15,
      0x006BF080, 0},
@@ -131,46 +115,52 @@ int fieldOf(const uint32_t* record, int field) {
     return static_cast<int>((record[b.word] >> b.shift) & b.mask);
 }
 
-// The highest value an edit may write. A tyre at 3 is a wheel that has come off, which the physics
-// does separately (gpl_carModelApplyWheelLoss detaches the hub); writing 3 would leave the wheel on
-// a car whose record says it is gone.
-int editMaximum(int field) {
-    if (field >= kDamageTyre && field < kDamageSuspension) return 2;
-    return static_cast<int>(bitsOf(field).mask);
-}
+// A TYRE AT 3 IS A WHEEL THAT IS OFF, and the record alone decides it: gpl_physWheelsOffFromDamage
+// copies "state is 3" onto each of the physics' wheels every tick, and gpl_carModelApplyWheelLoss
+// takes the wheel out of the drawn car from the same bits. The pit crew takes wheels off this way.
+bool isTyre(int field) { return field >= kDamageTyre && field < kDamageTyre + 4; }
+constexpr int kWheelOff = 3;
 
 const char* const kWheelNames[4] = {"LF", "RF", "LR", "RR"};
 
-const char* const kFieldNames[kDamageFieldCount] = {
+// The table's row names, and with the items below the names an edit is logged by.
+const char* const kItemNames[kItemCount] = {
     "Engine",        "Oil leak",      "Coolant leak",  "Fuel leak",     "Electrics",
     "Fuel system",   "LF tyre",       "RF tyre",       "LR tyre",       "RR tyre",
     "LF suspension", "RF suspension", "LR suspension", "RR suspension", "LF brakes",
     "RF brakes",     "LR brakes",     "RR brakes",     "LF body",       "RF body",
-    "LR body",       "RR body",
+    "LR body",       "RR body",       "LF toe",        "RF toe",        "LF camber",
+    "RF camber",     "LR camber",     "RR camber",     "LF spring",     "RF spring",
+    "LR spring",     "RR spring",     "LF damper",     "RF damper",     "LR damper",
+    "RR damper",     "Fire",          "Out of fuel",   "Clutch",        "Radiator",
+    "Gearbox",
 };
 
-// The flags, read only: d3 bits, and the gearbox's whole byte.
-enum Flag {
-    kFlagFire = 0,
-    kFlagOutOfFuel,
-    kFlagClutch,
-    kFlagRadiator,
-    kFlagGearbox,
-    kFlagCount,
+const char* flagName(int flag) { return kItemNames[kItemFlag + flag]; }
+
+// Where a flag is. The gearbox is a byte of eight flags of which the pit crew clears only bit 7
+// (gpl_damageGearboxFlagSet), so that one stands for a failed gearbox when an edit sets it, and the
+// whole byte is read and cleared.
+struct FlagBits {
+    int      word;
+    uint32_t read;
+    uint32_t set;
 };
 
-const char* const kFlagNames[kFlagCount] = {"Fire", "Out of fuel", "Clutch", "Radiator",
-                                            "Gearbox"};
+FlagBits flagBits(int flag) {
+    switch (flag) {
+        case kFlagFire: return {3, 1u << 16, 1u << 16};
+        case kFlagOutOfFuel: return {3, 1u << 20, 1u << 20};
+        case kFlagClutch: return {3, 1u << 18, 1u << 18};
+        case kFlagRadiator: return {3, 1u << 19, 1u << 19};
+        case kFlagGearbox: return {2, 0xFFu, 1u << 7};
+        default: return {0, 0, 0};
+    }
+}
 
 bool flagOf(const uint32_t* record, int flag) {
-    switch (flag) {
-        case kFlagFire: return (record[3] >> 16) & 1;
-        case kFlagOutOfFuel: return (record[3] >> 20) & 1;
-        case kFlagClutch: return (record[3] >> 18) & 1;
-        case kFlagRadiator: return (record[3] >> 19) & 1;
-        case kFlagGearbox: return (record[2] & 0xFF) != 0;
-        default: return false;
-    }
+    FlagBits b = flagBits(flag);
+    return (record[b.word] & b.read) != 0;
 }
 
 // GPL's own retirement words: resource strings 20046 + code for 0..28, 20077 for 29
@@ -237,9 +227,9 @@ struct State {
     Heat fields[kDamageFieldCount];
     Heat flags[kFlagCount];
 
-    int    selected = 0;
-    float  pending[kDamageFieldCount] = {};
-    double nudgedAt[kDamageFieldCount] = {};
+    // A held stick on the engine, whose steps are whole: what it has gathered, and when last.
+    float  pending = 0.0f;
+    double nudgedAt = 0.0;
 
     // Why the last sample was not live, logged when it changes.
     const char* notLive = nullptr;
@@ -248,8 +238,8 @@ struct State {
     unsigned worse = 0;
     unsigned better = 0;
     unsigned edits = 0;
-    int      lastEdit = -1;  // the field, or kDamageFieldCount for a whole-car repair
-    int      lastEditValue = 0;
+    int      lastEdit = -1;  // the DamageItem, or kItemCount for a whole-car repair
+    float    lastEditValue = 0.0f;
     unsigned refusedEdits = 0;
     unsigned flatDraws = 0;
     unsigned panelDraws = 0;
@@ -272,104 +262,24 @@ double nowSeconds() {
 
 // -- discovery --------------------------------------------------------------------------------------
 
-bool imageRange(uintptr_t at, size_t length) {
-    auto base = reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr));
-    if (base != kImageBase) return false;
-    auto dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
-    auto nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(base + dos->e_lfanew);
-    uintptr_t end = base + nt->OptionalHeader.SizeOfImage;
-    return at >= base && at + length <= end;
-}
-
-int hexDigit(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    return -1;
-}
-
-// The bytes at `probe.at` against its pattern. `operand` gets the imm32 at probe.operand. `found`
-// is filled with what was there, for the refusal line.
-bool probeMatches(const Probe& probe, uint32_t& operand, char* found, size_t foundSize) {
-    unsigned char expected[64];
-    bool          wild[64];
-    size_t        length = 0;
-    for (const char* p = probe.bytes; *p && length < sizeof(expected);) {
-        while (*p == ' ') ++p;
-        if (!p[0] || !p[1]) break;
-        if (p[0] == '?' && p[1] == '?') {
-            wild[length] = true;
-            expected[length++] = 0;
-        } else {
-            int high = hexDigit(p[0]);
-            int low = hexDigit(p[1]);
-            if (high < 0 || low < 0) {
-                _snprintf_s(found, foundSize, _TRUNCATE, "a pattern gplvr cannot parse ");
-                return false;
-            }
-            wild[length] = false;
-            expected[length++] = static_cast<unsigned char>(high * 16 + low);
-        }
-        p += 2;
-    }
-    found[0] = '\0';
-    if (!imageRange(probe.at, length)) {
-        _snprintf_s(found, foundSize, _TRUNCATE, "outside the image (base not 0x%08X)",
-                    static_cast<unsigned>(kImageBase));
-        return false;
-    }
-    const auto* code = reinterpret_cast<const unsigned char*>(probe.at);
-    size_t      used = 0;
-    for (size_t i = 0; i < length && used + 4 < foundSize; ++i) {
-        int added = _snprintf_s(found + used, foundSize - used, _TRUNCATE, "%02X ", code[i]);
-        if (added < 0) break;
-        used += static_cast<size_t>(added);
-    }
-    for (size_t i = 0; i < length; ++i)
-        if (!wild[i] && code[i] != expected[i]) return false;
-    if (probe.operand >= 0) std::memcpy(&operand, code + probe.operand, sizeof(operand));
-    return true;
-}
-
 void resolve() {
     State& s = g_state;
     if (s.tried) return;
     s.tried = true;
 
-    char found[256];
-    for (const Probe& probe : kLayout) {
-        uint32_t unused = 0;
-        if (!probeMatches(probe, unused, found, sizeof(found))) {
-            logf("damage: not installed -- %s at 0x%08X is not the code report 114 read: %s"
-                 "(expected %s). The record's bits may be elsewhere in this executable, so the "
-                 "overlay and the VR menu's Car damage stay off.",
-                 probe.name, static_cast<unsigned>(probe.at), found, probe.bytes);
-            return;
-        }
+    char why[512];
+    for (const CodeProbe& probe : kLayout) {
+        uintptr_t unused = 0;
+        if (codeProbeRead(probe, unused, why, sizeof(why))) continue;
+        logf("damage: not installed -- %s. The record's bits may be elsewhere in this "
+             "executable, so the overlay and the VR menu's Car damage stay off.",
+             why);
+        return;
     }
     for (int slot = 0; slot < kAtCount; ++slot) {
-        const Probe& probe = kOperands[slot];
-        uint32_t     operand = 0;
-        if (!probeMatches(probe, operand, found, sizeof(found))) {
-            logf("damage: not installed -- %s at 0x%08X reads %s(expected %s)", probe.name,
-                 static_cast<unsigned>(probe.at), found, probe.bytes);
-            return;
-        }
-        if (probe.reference) {
-            uintptr_t rebased = rebase(probe.reference);
-            if (operand != rebased) {
-                logf("damage: not installed -- %s names 0x%08X, and rebase(0x%08X) is 0x%08X "
-                     "(deltas %s); the two must agree",
-                     probe.name, operand, static_cast<unsigned>(probe.reference),
-                     static_cast<unsigned>(rebased), rebaseSummary());
-                return;
-            }
-        } else if (operand != probe.expected) {
-            logf("damage: not installed -- %s holds 0x%X where report 114 read 0x%X", probe.name,
-                 operand, static_cast<unsigned>(probe.expected));
-            return;
-        }
-        s.at[slot] = operand;
+        if (codeProbeRead(kOperands[slot], s.at[slot], why, sizeof(why))) continue;
+        logf("damage: not installed -- %s", why);
+        return;
     }
     s.resolved = true;
     logf("damage: record found -- live cars 0x%08X stride %u, record at +0x%X, player index at "
@@ -428,6 +338,18 @@ bool readRecord(const uint32_t* record, uint32_t (&out)[kRecordWords]) {
     return false;
 }
 
+// Replace the bits under `mask` of a record dword the sim thread may be writing too. False when it
+// already held them.
+bool writeBits(uint32_t* at, uint32_t mask, uint32_t bits) {
+    auto* word = reinterpret_cast<volatile LONG*>(at);
+    for (;;) {
+        LONG     old = *word;
+        uint32_t next = (static_cast<uint32_t>(old) & ~mask) | bits;
+        if (next == static_cast<uint32_t>(old)) return false;
+        if (InterlockedCompareExchange(word, static_cast<LONG>(next), old) == old) return true;
+    }
+}
+
 void noteNotLive(const char* why) {
     State& s = g_state;
     s.live = false;
@@ -440,8 +362,6 @@ void noteNotLive(const char* why) {
              s.recordOwner);
 }
 
-bool crewTouchesTyres(const State& s) { return s.crewState != 0; }
-
 // Heat every field and flag that moved between two reads.
 void heatChanges(const uint32_t* before, const uint32_t* after, double now) {
     State& s = g_state;
@@ -449,9 +369,8 @@ void heatChanges(const uint32_t* before, const uint32_t* after, double now) {
         int was = fieldOf(before, field);
         int is = fieldOf(after, field);
         if (was == is) continue;
-        bool tyre = field >= kDamageTyre && field < kDamageSuspension;
-        // The crew takes each wheel off (3) before fitting a new one (0): neither is damage.
-        if (tyre && is == 3 && crewTouchesTyres(s)) continue;
+        // The crew takes each wheel off before fitting a new one: neither is damage.
+        if (isTyre(field) && is == kWheelOff && s.crewState != 0) continue;
         int   direction = is > was ? 1 : -1;
         float range = static_cast<float>(bitsOf(field).mask);
         float amount = kHeatPerRange * static_cast<float>(is > was ? is - was : was - is) / range;
@@ -544,27 +463,17 @@ void cell(const Layout& l, int column, int line, Rgb colour, const char* s) {
     text(l, right - l.charWidth * length, line, colour, s);
 }
 
-void highlightCell(const Layout& l, int column, int line) {
-    float x0 = l.left + l.charWidth * (kNameChars + kCellChars * column) - l.charWidth * 0.3f;
-    float x1 = l.left + l.charWidth * (kNameChars + kCellChars * (column + 1)) - l.charWidth * 0.7f;
-    float y0 = l.top + l.lineHeight * line;
-    l.gl->color4f(0.22f, 0.45f, 0.78f, 0.95f);
-    quad(*l.gl, x0, y0, x1, y0 + l.lineHeight);
-}
-
-void highlightName(const Layout& l, int line) {
-    float y0 = l.top + l.lineHeight * line;
-    l.gl->color4f(0.16f, 0.30f, 0.52f, 0.85f);
-    quad(*l.gl, l.left - l.charWidth * 0.3f, y0, l.left + l.charWidth * (kNameChars - 1), y0 + l.lineHeight);
+int enginePercent(int value) {
+    int percent = (value * 100 + 31) / 63;
+    return value > 0 && percent < 1 ? 1 : percent;
 }
 
 void formatValue(int field, int value, char* out, size_t size) {
     if (value <= 0) {
         _snprintf_s(out, size, _TRUNCATE, "-");
     } else if (field == kDamageEngine) {
-        int percent = (value * 100 + 31) / 63;
-        _snprintf_s(out, size, _TRUNCATE, "%d%%", percent < 1 ? 1 : percent);
-    } else if (field >= kDamageTyre && field < kDamageSuspension && value == 3) {
+        _snprintf_s(out, size, _TRUNCATE, "%d%%", enginePercent(value));
+    } else if (isTyre(field) && value == kWheelOff) {
         _snprintf_s(out, size, _TRUNCATE, "OFF");
     } else {
         _snprintf_s(out, size, _TRUNCATE, "%d", value);
@@ -610,7 +519,7 @@ Rgb labelColour(const Heat* heats, int count, double now) {
     return mix(kLabel, direction > 0 ? kWorse : kBetter, h);
 }
 
-void drawContent(const Layout& l, const uint32_t* record, int highlight) {
+void drawContent(const Layout& l, const uint32_t* record) {
     const State& s = g_state;
     const double now = l.now;
     char         value[16];
@@ -627,12 +536,8 @@ void drawContent(const Layout& l, const uint32_t* record, int highlight) {
     // The six single fields, one line each.
     for (int field = kDamageEngine; field <= kDamageFuelSystem; ++field) {
         int line = 1 + field;
-        if (field == highlight) {
-            highlightName(l, line);
-            highlightCell(l, 0, line);
-        }
         int v = fieldOf(record, field);
-        text(l, l.left, line, labelColour(&s.fields[field], 1, now), kFieldNames[field]);
+        text(l, l.left, line, labelColour(&s.fields[field], 1, now), kItemNames[field]);
         formatValue(field, v, value, sizeof(value));
         cell(l, 0, line, heated(severity(v, static_cast<int>(bitsOf(field).mask)), s.fields[field], now),
              value);
@@ -646,10 +551,6 @@ void drawContent(const Layout& l, const uint32_t* record, int highlight) {
     for (int kind = 0; kind < 4; ++kind) {
         int line = 8 + kind;
         int first = kFirst[kind];
-        if (highlight >= first && highlight < first + 4) {
-            highlightName(l, line);
-            highlightCell(l, highlight - first, line);
-        }
         text(l, l.left, line, labelColour(&s.fields[first], 4, now), kKinds[kind]);
         for (int wheel = 0; wheel < 4; ++wheel) {
             int field = first + wheel;
@@ -669,8 +570,8 @@ void drawContent(const Layout& l, const uint32_t* record, int highlight) {
             line = 13;
         }
         Rgb colour = flagOf(record, flag) ? kBad : kHealthy;
-        text(l, x, line, heated(colour, s.flags[flag], now), kFlagNames[flag]);
-        x += l.charWidth * static_cast<float>(std::strlen(kFlagNames[flag]) + 2);
+        text(l, x, line, heated(colour, s.flags[flag], now), flagName(flag));
+        x += l.charWidth * static_cast<float>(std::strlen(flagName(flag)) + 2);
     }
     marker(l, 12, markerOf(&s.flags[kFlagFire], 2, now));
     marker(l, 13, markerOf(&s.flags[kFlagClutch], 3, now));
@@ -683,6 +584,39 @@ bool tableMetrics(int slot, float& charWidth, float& lineHeight, float& ascent) 
     lineHeight = static_cast<float>(static_cast<int>(height * kLineSpacing + 0.5f));
     ascent = static_cast<float>(vrTextAscent(slot));
     return charWidth > 0.0f;
+}
+
+// The size the table takes in the font `slot` points at. False without that font.
+bool tableSize(int slot, float& width, float& height) {
+    float charWidth = 0.0f;
+    float lineHeight = 0.0f;
+    float ascent = 0.0f;
+    if (!tableMetrics(slot, charWidth, lineHeight, ascent)) return false;
+    width = charWidth * kTableChars;
+    height = lineHeight * kTableLines;
+    return true;
+}
+
+// The table on a canvas already set up top-down in pixels, over a backdrop of its own.
+void drawTable(const GlFunctions& gl, int slot, float left, float top, float backdropOpacity,
+               float& width, float& height) {
+    const State& s = g_state;
+    float        charWidth = 0.0f;
+    float        lineHeight = 0.0f;
+    float        ascent = 0.0f;
+    if (!s.live || !tableMetrics(slot, charWidth, lineHeight, ascent) ||
+        !tableSize(slot, width, height)) {
+        width = 0.0f;
+        height = 0.0f;
+        return;
+    }
+    if (backdropOpacity > 0.0f) {
+        float pad = charWidth * 0.5f;
+        gl.color4f(0.0f, 0.0f, 0.0f, backdropOpacity);
+        quad(gl, left - pad, top - pad, left + width + pad, top + height + pad);
+    }
+    Layout l = {&gl, slot, left, top, charWidth, lineHeight, ascent, nowSeconds()};
+    drawContent(l, s.record);
 }
 
 // The state a 2D pass over somebody else's frame or texture needs, after the caller has saved
@@ -743,27 +677,11 @@ void damageOverlaySample() {
     s.live = true;
     s.notLive = nullptr;
     s.lastSampleAt = now;
-}
 
-void damageOverlayDrawTable(const GlFunctions& gl, int slot, float left, float top, int highlight,
-                            float backdropOpacity, float& width, float& height) {
-    const State& s = g_state;
-    width = 0.0f;
-    height = 0.0f;
-    float charWidth = 0.0f;
-    float lineHeight = 0.0f;
-    float ascent = 0.0f;
-    if (!s.live || !tableMetrics(slot, charWidth, lineHeight, ascent)) return;
-
-    width = charWidth * kTableChars;
-    height = lineHeight * kTableLines;
-    if (backdropOpacity > 0.0f) {
-        float pad = charWidth * 0.5f;
-        gl.color4f(0.0f, 0.0f, 0.0f, backdropOpacity);
-        quad(gl, left - pad, top - pad, left + width + pad, top + height + pad);
-    }
-    Layout l = {&gl, slot, left, top, charWidth, lineHeight, ascent, nowSeconds()};
-    drawContent(l, s.record, highlight);
+    bool bent = false;
+    for (int wheel = 0; wheel < 4; ++wheel)
+        bent = bent || fieldOf(record, kDamageSuspension + wheel) != 0;
+    damagePhysicsSample(reinterpret_cast<uintptr_t>(live) - s.at[kAtRecordOffset], live, !bent);
 }
 
 bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeight, int x, int y,
@@ -787,8 +705,8 @@ bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeig
 
     float w = 0.0f;
     float h = 0.0f;
-    damageOverlayDrawTable(gl, kVrTextOverlay, static_cast<float>(x), static_cast<float>(y), -1,
-                           backdropOpacity, w, h);
+    drawTable(gl, kVrTextOverlay, static_cast<float>(x), static_cast<float>(y), backdropOpacity, w,
+              h);
     width = static_cast<int>(w + 0.5f);
     height = static_cast<int>(h + 0.5f);
     ++s.panelDraws;
@@ -810,9 +728,8 @@ void damageOverlayDrawFlat() {
     // Whatever roglv2 still holds in its bins is drawn before the table, not over it.
     rasterFlushPending();
 
-    int font = height / 60;
-    if (font < 12) font = 12;
-    if (font > 40) font = 40;
+    // A fiftieth of the frame's height at size 1: 22 pixels at 1080.
+    int font = static_cast<int>(height * g_options.flatDamageOverlaySize / 50.0f + 0.5f);
 
     GLint savedMode = GL_MODELVIEW;
     gl.getIntegerv(GL_MATRIX_MODE, &savedMode);
@@ -831,8 +748,19 @@ void damageOverlayDrawFlat() {
 
     float w = 0.0f;
     float h = 0.0f;
-    if (vrTextEnsure(gl, kVrTextOverlay, font))
-        damageOverlayDrawTable(gl, kVrTextOverlay, width * 0.01f, height * 0.33f, -1, 0.45f, w, h);
+    float left = 0.0f;
+    float top = 0.0f;
+    if (vrTextEnsure(gl, kVrTextOverlay, font) && tableSize(kVrTextOverlay, w, h)) {
+        // Kept on the frame, so 1, 1 is the bottom-right corner at any size. A line whose left end
+        // is off the frame would not be drawn at all: glRasterPos refuses a clipped position.
+        left = g_options.flatDamageOverlayX * width;
+        top = g_options.flatDamageOverlayY * height;
+        if (left > width - w) left = width - w;
+        if (top > height - h) top = height - h;
+        if (left < 0.0f) left = 0.0f;
+        if (top < 0.0f) top = 0.0f;
+        drawTable(gl, kVrTextOverlay, left, top, 0.45f, w, h);
+    }
 
     gl.matrixMode(GL_MODELVIEW);
     gl.popMatrix();
@@ -845,8 +773,8 @@ void damageOverlayDrawFlat() {
         ++s.flatDraws;
         if (!s.reportedFlat) {
             s.reportedFlat = true;
-            logf("damage: table drawn on the %dx%d %s, font %d px, %.0fx%.0f at the left edge",
-                 width, height, flatTargetActive() ? "off-screen frame" : "window", font, w, h);
+            logf("damage: table drawn on the %dx%d %s, font %d px, %.0fx%.0f at %.0f,%.0f", width,
+                 height, flatTargetActive() ? "off-screen frame" : "window", font, w, h, left, top);
         }
     }
 }
@@ -858,167 +786,198 @@ bool damageEditAvailable() {
     return playerRecord(why) != nullptr;
 }
 
-const char* damageFieldName(int field) {
-    return field >= 0 && field < kDamageFieldCount ? kFieldNames[field] : "";
+static_assert(kItemFlag - kItemToe == kBendCount && kItemCamber - kItemToe == kBendCamber &&
+                  kItemSpring - kItemToe == kBendSpring && kItemDamper - kItemToe == kBendDamper,
+              "the bends must sit in the item list in DamageBend's order");
+
+// Whether a value is damage. A bend is read back out of the physics, so a straight one is a
+// rounding error away from zero: half the step a drag moves it by.
+static bool damaged(int item, float value) {
+    if (item < kItemToe || item >= kItemFlag) return value != 0.0f;
+    DamageItemRange range;
+    damageItemRange(item, range);
+    return std::fabs(value) >= range.step * 0.5f;
 }
 
-int damageFieldMax(int field) {
-    return field >= 0 && field < kDamageFieldCount ? editMaximum(field) : 0;
+bool damageItemRange(int item, DamageItemRange& range) {
+    range = DamageItemRange{};
+    if (item < 0 || item >= kItemCount) return false;
+    if (item >= kItemFlag) {
+        range.high = 1.0f;
+        range.toggle = true;
+    } else if (item >= kItemSpring) {
+        range.high = item >= kItemDamper ? 0.95f : 1.0f;
+        range.step = 0.05f;
+        range.sweeps = true;
+    } else if (item >= kItemToe) {
+        // One of GPL's hits bends a toe by up to 11 degrees and a camber by up to 18.
+        range.high = item >= kItemCamber ? 20.0f : 12.0f;
+        range.low = -range.high;
+        range.step = 0.1f;
+        range.sweeps = true;
+    } else {
+        range.high = static_cast<float>(bitsOf(item).mask);
+        range.sweeps = item == kDamageEngine;
+    }
+    return true;
 }
 
-int damageFieldValue(int field) {
-    if (field < 0 || field >= kDamageFieldCount) return -1;
-    const char* why = nullptr;
+bool damageItemValue(int item, float& value) {
+    if (item < 0 || item >= kItemCount) return false;
+    const char*     why = nullptr;
     const uint32_t* record = playerRecord(why);
-    if (!record) return -1;
+    if (!record) return false;
+    if (item >= kItemToe && item < kItemFlag) return damageBendRead(item - kItemToe, value);
+
     uint32_t copy[kRecordWords];
-    if (!readRecord(record, copy)) return fieldOf(g_state.record, field);
-    return fieldOf(copy, field);
+    if (!readRecord(record, copy)) std::memcpy(copy, g_state.record, sizeof(copy));
+    if (item >= kItemFlag) {
+        value = flagOf(copy, item - kItemFlag) ? 1.0f : 0.0f;
+        return true;
+    }
+    int refitted = isTyre(item) ? damageWheelRefitPending(item - kDamageTyre) : -1;
+    value = static_cast<float>(refitted >= 0 ? refitted : fieldOf(copy, item));
+    return true;
 }
 
-const char* damageFieldRefusal(int field) {
-    if (field < 0 || field >= kDamageFieldCount) return "there is no such part";
-    const char* why = nullptr;
+void damageItemText(int item, char* out, size_t size) {
+    float value = 0.0f;
+    if (!damageItemValue(item, value)) {
+        _snprintf_s(out, size, _TRUNCATE, "?");
+    } else if (item >= kItemFlag) {
+        _snprintf_s(out, size, _TRUNCATE, "%s", value != 0.0f ? "yes" : "no");
+    } else if (item >= kItemSpring) {
+        int percent = static_cast<int>(value * 100.0f + 0.5f);
+        _snprintf_s(out, size, _TRUNCATE, "%d%%", percent > 0 ? percent : 0);
+    } else if (item >= kItemToe) {
+        // Under half a tenth of a degree reads as straight, without a sign that flickers.
+        if (value > -0.05f && value < 0.05f) value = 0.0f;
+        _snprintf_s(out, size, _TRUNCATE, value != 0.0f ? "%+.1f" : "%.1f", value);
+    } else if (item == kDamageEngine) {
+        _snprintf_s(out, size, _TRUNCATE, "%d%%", enginePercent(static_cast<int>(value)));
+    } else if (isTyre(item) && value >= kWheelOff) {
+        _snprintf_s(out, size, _TRUNCATE, "Off");
+    } else {
+        _snprintf_s(out, size, _TRUNCATE, "%d", static_cast<int>(value));
+    }
+}
+
+const char* damageItemRefusal(int item) {
+    if (item < 0 || item >= kItemCount) return "There is no such part";
+    const char*     why = nullptr;
     const uint32_t* record = playerRecord(why);
-    if (!record) return why;
+    if (!record) return "Car damage can only be edited while driving";
     if (*reinterpret_cast<const int*>(g_state.at[kAtCrewState]) != 0)
-        return "the pit crew is working on the car";
-    if (field >= kDamageTyre && field < kDamageSuspension && fieldOf(record, field) == 3)
-        return "the wheel is off -- a pit stop or Reset car fits it back";
+        return "The pit crew is working on the car";
+    if (item >= kItemToe && item < kItemFlag) return damageBendRefusal();
+    if (isTyre(item) && fieldOf(record, item) == kWheelOff) return damageRefitRefusal();
     return nullptr;
 }
 
-bool damageFieldSet(int field, int value) {
-    State& s = g_state;
-    if (damageFieldRefusal(field)) {
+bool damageItemSet(int item, float value) {
+    State&          s = g_state;
+    DamageItemRange range;
+    if (!damageItemRange(item, range) || damageItemRefusal(item)) {
         ++s.refusedEdits;
         return false;
     }
     const char* why = nullptr;
     uint32_t*   record = playerRecord(why);
     if (!record) return false;
-    int maximum = editMaximum(field);
-    if (value < 0) value = 0;
-    if (value > maximum) value = maximum;
+    if (value < range.low) value = range.low;
+    if (value > range.high) value = range.high;
 
-    Bits           b = bitsOf(field);
-    auto*          word = reinterpret_cast<volatile LONG*>(record + b.word);
-    const uint32_t mask = b.mask << b.shift;
-    for (;;) {
-        LONG     old = *word;
-        uint32_t next = (static_cast<uint32_t>(old) & ~mask) | (static_cast<uint32_t>(value) << b.shift);
-        if (next == static_cast<uint32_t>(old)) return false;
-        if (InterlockedCompareExchange(word, static_cast<LONG>(next), old) == old) break;
+    bool bend = item >= kItemToe && item < kItemFlag;
+    if (bend) {
+        // A drag's rounding is not a bend.
+        if (std::fabs(value) < range.step * 0.01f) value = 0.0f;
+        float now = 0.0f;
+        if (damageItemValue(item, now) && now == value) return false;
+        damageBendWrite(item - kItemToe, value);
+    } else if (item >= kItemFlag) {
+        FlagBits b = flagBits(item - kItemFlag);
+        bool     on = value >= 0.5f;
+        if (on == flagOf(record, item - kItemFlag)) return false;
+        if (!writeBits(record + b.word, b.read, on ? b.set : 0)) return false;
+        value = on ? 1.0f : 0.0f;
+    } else {
+        int level = static_cast<int>(value + 0.5f);
+        value = static_cast<float>(level);
+        if (isTyre(item) && fieldOf(record, item) == kWheelOff) {
+            if (level == kWheelOff) return false;
+            damageWheelRefit(item - kDamageTyre, level);
+        } else {
+            Bits b = bitsOf(item);
+            if (!writeBits(record + b.word, b.mask << b.shift, static_cast<uint32_t>(level) << b.shift))
+                return false;
+        }
     }
     ++s.edits;
-    s.lastEdit = field;
+    s.lastEdit = item;
     s.lastEditValue = value;
     return true;
 }
 
-bool damageFieldNudge(int field, float amount) {
+bool damageItemSweep(int item, float amount) {
     State& s = g_state;
-    if (field < 0 || field >= kDamageFieldCount || amount == 0.0f) return false;
+    float  current = 0.0f;
+    if (amount == 0.0f || !damageItemValue(item, current)) return false;
+    if (item >= kItemToe) return damageItemSet(item, current + amount);
+
     double now = nowSeconds();
-    if (now - s.nudgedAt[field] > kNudgeGapSeconds) s.pending[field] = amount > 0.0f ? 0.999f : -0.999f;
-    s.nudgedAt[field] = now;
-    s.pending[field] += amount;
-    int steps = static_cast<int>(s.pending[field]);
+    if (now - s.nudgedAt > kNudgeGapSeconds) s.pending = amount > 0.0f ? 0.999f : -0.999f;
+    s.nudgedAt = now;
+    s.pending += amount;
+    int steps = static_cast<int>(s.pending);
     if (!steps) return false;
-    s.pending[field] -= static_cast<float>(steps);
-    int current = damageFieldValue(field);
-    if (current < 0) return false;
-    if (!damageFieldSet(field, current + steps)) {
-        // At a limit, or refused: nothing carries over to the next push.
-        s.pending[field] = 0.0f;
-        return false;
-    }
-    return true;
+    s.pending -= static_cast<float>(steps);
+    if (damageItemSet(item, current + static_cast<float>(steps))) return true;
+    // At a limit, or refused: nothing carries over to the next push.
+    s.pending = 0.0f;
+    return false;
 }
 
-bool damageRepairAll() {
+bool damageRepairAll(const char*& left) {
     State& s = g_state;
-    if (!damageEditAvailable()) return false;
+    left = nullptr;
     bool changed = false;
-    for (int field = 0; field < kDamageFieldCount; ++field) {
-        if (damageFieldRefusal(field)) continue;  // a wheel that is off stays off
-        changed = damageFieldSet(field, 0) || changed;
-    }
-    // The flags: fire, out of fuel, clutch, radiator and the gearbox byte. The retirement reason
-    // stays: clearing the damage does not bring a retired car back.
-    const char* why = nullptr;
-    uint32_t*   record = playerRecord(why);
-    if (record && !damageFieldRefusal(kDamageEngine)) {
-        auto* d3 = reinterpret_cast<volatile LONG*>(record + 3);
-        for (;;) {
-            LONG     old = *d3;
-            uint32_t next = static_cast<uint32_t>(old) & ~((1u << 16) | (1u << 18) | (1u << 19) | (1u << 20));
-            if (next == static_cast<uint32_t>(old)) break;
-            if (InterlockedCompareExchange(d3, static_cast<LONG>(next), old) == old) {
-                changed = true;
-                break;
-            }
-        }
-        auto* d2 = reinterpret_cast<volatile LONG*>(record + 2);
-        for (;;) {
-            LONG     old = *d2;
-            uint32_t next = static_cast<uint32_t>(old) & ~0xFFu;
-            if (next == static_cast<uint32_t>(old)) break;
-            if (InterlockedCompareExchange(d2, static_cast<LONG>(next), old) == old) {
-                changed = true;
-                break;
-            }
-        }
+    for (int item = 0; item < kItemCount; ++item) {
+        float value = 0.0f;
+        // A wheel that is off on a moving car, a bend gplvr cannot reach, or the pit crew at work.
+        // The retirement reason is not on the list: clearing the damage does not bring a retired
+        // car back.
+        bool        read = damageItemValue(item, value);
+        const char* why = damageItemRefusal(item);
+        if (why && !left && (!read || damaged(item, value))) left = why;
+        if (!why && read && damaged(item, value)) changed = damageItemSet(item, 0.0f) || changed;
     }
     if (changed) {
-        ++s.edits;
-        s.lastEdit = kDamageFieldCount;
-        logf("damage: the whole car repaired by the VR menu (a wheel that is off stays off)");
+        s.lastEdit = kItemCount;
+        logf("damage: the whole car repaired by the VR menu%s%s", left ? " -- except: " : "",
+             left ? left : "");
     }
     return changed;
 }
 
-int damageSelected() { return g_state.selected; }
-
-void damageSelect(int field) {
-    if (field >= 0 && field < kDamageFieldCount) g_state.selected = field;
-}
-
-int damageSelectStep(int step) {
-    State& s = g_state;
-    s.selected = ((s.selected + step) % kDamageFieldCount + kDamageFieldCount) % kDamageFieldCount;
-    return s.selected;
-}
-
-unsigned damageOverlayPictureVersion(int ticksPerSecond) {
-    const State& s = g_state;
-    unsigned hash = 2166136261u;
-    auto mixIn = [&](uint32_t value) { hash = (hash ^ value) * 16777619u; };
-    for (uint32_t word : s.record) mixIn(word);
-    mixIn(static_cast<uint32_t>(s.crewState != 0));
-    mixIn(static_cast<uint32_t>(s.live));
-    double now = nowSeconds();
-    bool   fading = false;
-    for (const Heat& heat : s.fields) fading = fading || now - heat.at < kHeatSeconds;
-    for (const Heat& heat : s.flags) fading = fading || now - heat.at < kHeatSeconds;
-    if (fading && ticksPerSecond > 0) mixIn(static_cast<uint32_t>(now * ticksPerSecond));
-    return hash;
-}
-
 bool damageFormatStatus(char* out, size_t size) {
-    State& s = g_state;
-    if (!s.worse && !s.better && !s.edits && !s.refusedEdits) return false;
+    State&   s = g_state;
+    unsigned applied = 0;
+    unsigned dropped = 0;
+    damagePhysicsCounts(applied, dropped);
+    if (!s.worse && !s.better && !s.edits && !s.refusedEdits && !applied && !dropped) return false;
     char last[64] = "";
-    if (s.edits && s.lastEdit == kDamageFieldCount)
+    if (s.edits && s.lastEdit == kItemCount)
         _snprintf_s(last, sizeof(last), _TRUNCATE, " (last: whole car repaired)");
     else if (s.edits && s.lastEdit >= 0)
-        _snprintf_s(last, sizeof(last), _TRUNCATE, " (last: %s to %d)", kFieldNames[s.lastEdit],
+        _snprintf_s(last, sizeof(last), _TRUNCATE, " (last: %s to %.2f)", kItemNames[s.lastEdit],
                     s.lastEditValue);
     _snprintf_s(out, size, _TRUNCATE,
-                "damage: %u change%s worse, %u better, %u edit%s%s, %u refused; drawn %u on the "
-                "panel, %u flat; record d1 %08X d2 %08X d3 %08X",
+                "damage: %u change%s worse, %u better, %u edit%s%s, %u refused, %u applied on the "
+                "sim thread, %u dropped there; drawn %u on the panel, %u flat; record d1 %08X d2 "
+                "%08X d3 %08X",
                 s.worse, s.worse == 1 ? "" : "s", s.better, s.edits, s.edits == 1 ? "" : "s", last,
-                s.refusedEdits, s.panelDraws, s.flatDraws, s.record[1], s.record[2], s.record[3]);
+                s.refusedEdits, applied, dropped, s.panelDraws, s.flatDraws, s.record[1],
+                s.record[2], s.record[3]);
     s.worse = 0;
     s.better = 0;
     s.edits = 0;

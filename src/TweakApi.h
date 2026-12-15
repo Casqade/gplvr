@@ -59,10 +59,6 @@ enum class TweakTarget : int32_t {
     // selected direction only. Each direction has one axis, named after the stick that moves
     // it: X for right, Y for up and for forward. A Reset with index -1 is the whole camera.
     Camera,
-    // The player car's damage record (DamageOverlay.h), one field at a time: an index is a
-    // DamageField, and Y is its level. Nothing is saved -- an edit is the car's state, live --
-    // so Commit does nothing and leaving the mode asks no question.
-    Damage,
     Count,
 };
 
@@ -78,7 +74,8 @@ enum class TweakAxis : int32_t {
     X,      // HudElement / HudPanel / Camera (right)
     Y,      // HudElement / HudPanel / Camera (up, forward)
     Depth,  // HudPanel, metres ahead
-    Size,   // HudPanel width in metres; HudElement dash width as a fraction
+    Size,   // HudPanel width in metres; HudElement: the damage table's text size when that is
+            // the element, the dash's width as a fraction for every other
     Show,   // 0 or 1, expressed as an axis so one setter covers it
     CarOffset,  // Mirror, metres: the viewed car moved along its forward axis in the glass
     CarShown,   // Mirror, 0 or 1: the viewed car in the glass at all

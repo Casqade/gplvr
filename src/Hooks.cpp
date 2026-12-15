@@ -2837,6 +2837,14 @@ void loadOptions(const char* fileName) {
         GetPrivateProfileIntA("gplvr", "flatOffscreenFrame", 0, path) != 0;
     g_options.flatDamageOverlay =
         GetPrivateProfileIntA("gplvr", "flatDamageOverlay", 1, path) != 0;
+    GetPrivateProfileStringA("gplvr", "flatDamageOverlayX", "0.01", text, sizeof(text), path);
+    g_options.flatDamageOverlayX = static_cast<float>(atof(text));
+    GetPrivateProfileStringA("gplvr", "flatDamageOverlayY", "0.33", text, sizeof(text), path);
+    g_options.flatDamageOverlayY = static_cast<float>(atof(text));
+    GetPrivateProfileStringA("gplvr", "flatDamageOverlaySize", "1.0", text, sizeof(text), path);
+    g_options.flatDamageOverlaySize = static_cast<float>(atof(text));
+    if (g_options.flatDamageOverlaySize < 0.5f) g_options.flatDamageOverlaySize = 0.5f;
+    if (g_options.flatDamageOverlaySize > 4.0f) g_options.flatDamageOverlaySize = 4.0f;
     GetPrivateProfileStringA("gplvr", "vrRenderScale", "1.0", text, sizeof(text), path);
     g_options.vrRenderScale = static_cast<float>(atof(text));
 
@@ -2969,9 +2977,12 @@ void loadOptions(const char* fileName) {
              ? "flat world frames are drawn off-screen and copied into the window at the swap; "
                "watch the `flat frame:` lines"
              : "flat world frames are drawn straight into the window");
-    logf("options: flatDamageOverlay=%d (%s)", g_options.flatDamageOverlay ? 1 : 0,
+    logf("options: flatDamageOverlay=%d flatDamageOverlayX=%.3f flatDamageOverlayY=%.3f "
+         "flatDamageOverlaySize=%.2f (%s)",
+         g_options.flatDamageOverlay ? 1 : 0, g_options.flatDamageOverlayX,
+         g_options.flatDamageOverlayY, g_options.flatDamageOverlaySize,
          g_options.flatDamageOverlay
-             ? "flat mode shows the player car's damage table at the left edge while driving"
+             ? "flat mode shows the player car's damage table there while driving"
              : "no damage table in flat mode");
     logf("options: exitMode=%d (%s)", g_options.exitMode,
          g_options.exitMode == 0   ? "vanilla: the credits roll, Alt+F4 and Close do nothing"

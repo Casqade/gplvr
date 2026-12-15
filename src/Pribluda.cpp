@@ -174,8 +174,9 @@ constexpr const char* kDefaultLayout =
     "show = 1\r\nX =0.0290\r\nY =0.2270\r\nwidth = 0.95\r\n"
     "\r\n"
     "[damage]\r\n"
-    "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner.\r\n"
-    "show = 1\r\nX =0.0225\r\nY =0.6000\r\n";
+    "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner, size its\r\n"
+    "; text against the other widgets', 0.5 to 4.\r\n"
+    "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n";
 
 // gplvr's own widget on the panel, the damage table (DamageOverlay.h). It is not pribluda's, so it
 // has no field in pribluda's config: its show flag is gplvr's, and its place is where a file
@@ -183,6 +184,9 @@ constexpr const char* kDefaultLayout =
 constexpr int    kPanelDamage = -2;
 constexpr double kDamageDefaultX = 0.0225;
 constexpr double kDamageDefaultY = 0.6000;
+constexpr double kDamageDefaultSize = 1.5;
+constexpr double kDamageMinSize = 0.5;
+constexpr double kDamageMaxSize = 4.0;
 
 typedef unsigned(__cdecl* HudDrawFn)(void*, void*, void*);
 typedef int(__cdecl* GameStateFn)();
@@ -233,6 +237,7 @@ struct Layout {
     Override dash;
     Fraction dashWidth;
     Override damage;
+    double   damageSize = kDamageDefaultSize;  // its text, in the panel's own text size
 };
 
 struct Box {
@@ -394,6 +399,14 @@ Fraction readFraction(const char* section, const char* key) {
     return f;
 }
 
+// The damage table's text size as the file has it, or the default for a file without the line.
+double readDamageSize() {
+    Fraction size = readFraction("damage", "size");
+    if (!size.set) return kDamageDefaultSize;
+    if (size.value < kDamageMinSize) return kDamageMinSize;
+    return size.value > kDamageMaxSize ? kDamageMaxSize : size.value;
+}
+
 int toPixels(const Fraction& f, int size) {
     return static_cast<int>(f.value * size + 0.5);
 }
@@ -448,6 +461,7 @@ void loadLayout() {
     if (g_layout.damage.show == kUnset) g_layout.damage.show = 1;
     if (!g_layout.damage.x.set) g_layout.damage.x = {true, kDamageDefaultX};
     if (!g_layout.damage.y.set) g_layout.damage.y = {true, kDamageDefaultY};
+    g_layout.damageSize = readDamageSize();
 
     g_layout.present = true;
     logf("pribluda: panel layout read from %s -- positions are fractions of the panel",
@@ -1054,6 +1068,9 @@ void saveLayout() {
     writeShow("dash", "show", -1, written, failed, error);
     writeFraction("damage", "X", g_layout.damage.x, written, failed, error);
     writeFraction("damage", "Y", g_layout.damage.y, written, failed, error);
+    char size[32] = {};
+    _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.damageSize);
+    writeValue("damage", "size", size, written, failed, error);
     writeShow("damage", "show", kPanelDamage, written, failed, error);
     g_tweak.moved = false;
     if (failed) {
@@ -1061,8 +1078,9 @@ void saveLayout() {
              "panel keeps them until the game exits",
              failed, written + failed, g_layoutPath, error);
     } else {
-        logf("pribluda: %d HUD values written to %s -- positions, dash width, and what is on "
-             "now as the VR start state of every widget the file has a show line for",
+        logf("pribluda: %d HUD values written to %s -- positions, dash width, damage table size, "
+             "and what is on now as the VR start state of every widget the file has a show line "
+             "for",
              written, g_layoutPath);
     }
 }
@@ -1154,13 +1172,14 @@ void drawTweakOutline(const GlFunctions& gl, int width, int height) {
     }
 }
 
-// The damage table at its place on the panel, at the panel's text size, on the same backdrop
-// opacity as pribluda's boxes. Only with the layout file, whose fractions are what place it.
+// The damage table at its place on the panel, its text the layout's multiple of the panel's, on the
+// same backdrop opacity as pribluda's boxes. Only with the layout file, whose fractions are what
+// place it.
 void drawDamage(const GlFunctions& gl, int width, int height) {
     if (!g_layout.present || !g_damageShow) return;
     int x = toPixels(g_layout.damage.x, width);
     int y = toPixels(g_layout.damage.y, height);
-    int font = static_cast<int>(kPanelFontShare * static_cast<float>(width) + 0.5f);
+    int font = static_cast<int>(kPanelFontShare * width * g_layout.damageSize + 0.5);
     int drawnWidth = 0;
     int drawnHeight = 0;
     if (damageOverlayDrawPanel(gl, width, height, x, y, font, g_options.vrHudBackdropOpacity,
@@ -1517,11 +1536,31 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
     return true;
 }
 
-bool pribludaElementResetPosition(int element) {
+bool pribludaElementReset(int element) {
     float x = 0.0f;
     float y = 0.0f;
     if (!pribludaElementFilePosition(element, x, y)) return false;
-    return pribludaElementSetPosition(element, x, y);
+    bool moved = pribludaElementSetPosition(element, x, y);
+    bool sized = pribludaElementTextSize(element) >= 0.0f &&
+                 pribludaElementSetTextSize(element, static_cast<float>(readDamageSize()));
+    return moved || sized;
+}
+
+float pribludaElementTextSize(int element) {
+    if (element < 0 || element >= kElementCount || kElements[element].panel != kPanelDamage)
+        return -1.0f;
+    return static_cast<float>(g_layout.damageSize);
+}
+
+bool pribludaElementSetTextSize(int element, float size) {
+    if (pribludaElementTextSize(element) < 0.0f) return false;
+    double value = size < kDamageMinSize ? kDamageMinSize
+                   : size > kDamageMaxSize ? kDamageMaxSize
+                                           : static_cast<double>(size);
+    if (static_cast<float>(value) == static_cast<float>(g_layout.damageSize)) return false;
+    g_layout.damageSize = value;
+    g_tweak.moved = true;
+    return true;
 }
 
 int pribludaElementShow(int element) {

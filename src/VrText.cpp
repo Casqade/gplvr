@@ -39,6 +39,7 @@ struct Font {
     int    builtFor = 0;             // the pixel height these lists were built at
     HGLRC  context = nullptr;        // the context they belong to
     int    widths[kCharCount] = {};  // advance per character, in pixels
+    bool   overlayOnly = false;      // built for the damage table, and nobody else has asked for it
 };
 
 // The fonts are kept by pixel size, and a slot names the one it was last asked for. Every size
@@ -46,7 +47,8 @@ struct Font {
 // menu, its tweak strips and the radials only re-points a slot and builds nothing. The menu
 // prebuilds up to five sizes (vrMenuFontPixels) and the damage table adds one, so the pool holds
 // eight: a table drawn every frame while the menu is open must not evict a size the menu is using
-// and rebuild it the next frame.
+// and rebuild it the next frame. The table's text is resized with a stick, through a font per
+// pixel of size, so it gives its last font back before it takes the next (dropOverlayFont).
 constexpr int kFontPool = 8;
 
 Entries g_entries;
@@ -103,6 +105,24 @@ bool slotUses(int index) {
     return false;
 }
 
+int clampHeight(int pixelHeight) {
+    if (pixelHeight < 8) return 8;
+    return pixelHeight > 96 ? 96 : pixelHeight;
+}
+
+// The damage table's font, deleted when it is moving to another size and nothing else uses it.
+void dropOverlayFont(const GlFunctions& gl, int pixelHeight) {
+    int index = g_slotFont[kVrTextOverlay];
+    if (index < 0 || !gl.wglGetCurrentContext) return;
+    Font& font = g_pool[index];
+    if (!font.base || !font.overlayOnly || font.builtFor == pixelHeight ||
+        font.context != gl.wglGetCurrentContext())
+        return;
+    g_entries.deleteLists(font.base, kCharCount);
+    font = Font{};
+    g_slotFont[kVrTextOverlay] = -1;
+}
+
 // The pool entry holding `pixelHeight` in the current context, built when there is none. -1
 // with `why` set when it cannot be had.
 int fontFor(const GlFunctions& gl, int pixelHeight, const char*& why) {
@@ -116,8 +136,7 @@ int fontFor(const GlFunctions& gl, int pixelHeight, const char*& why) {
         return -1;
     }
 
-    if (pixelHeight < 8) pixelHeight = 8;
-    if (pixelHeight > 96) pixelHeight = 96;
+    pixelHeight = clampHeight(pixelHeight);
 
     HGLRC context = gl.wglGetCurrentContext();
     if (!context) {
@@ -213,15 +232,25 @@ int fontFor(const GlFunctions& gl, int pixelHeight, const char*& why) {
 
 bool vrTextEnsure(const GlFunctions& gl, int slot, int pixelHeight) {
     if (!validSlot(slot)) return false;
+    pixelHeight = clampHeight(pixelHeight);
+    if (slot == kVrTextOverlay) dropOverlayFont(gl, pixelHeight);
     const char* why = nullptr;
+    int         had = vrTextBuiltCount();
     int         index = fontFor(gl, pixelHeight, why);
     if (index < 0) return false;
     g_slotFont[slot] = index;
+    // A font the table had built is the menu's too once the menu asks for the same size.
+    if (slot != kVrTextOverlay)
+        g_pool[index].overlayOnly = false;
+    else if (vrTextBuiltCount() > had)
+        g_pool[index].overlayOnly = true;
     return true;
 }
 
 bool vrTextPrebuild(const GlFunctions& gl, int pixelHeight, const char*& why) {
-    return fontFor(gl, pixelHeight, why) >= 0;
+    int index = fontFor(gl, pixelHeight, why);
+    if (index >= 0) g_pool[index].overlayOnly = false;
+    return index >= 0;
 }
 
 int vrTextBuiltCount() {

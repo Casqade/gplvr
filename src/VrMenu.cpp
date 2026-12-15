@@ -259,9 +259,6 @@ enum class Mode {
     HudTweak,
     PanelTweak,
     CameraTweak,
-    // The player car's damage record, one part at a time. Its edits are the car's live state and
-    // have no file, so leaving it asks nothing.
-    DamageTweak,
     // "Save changes?" on the way out of a tweak mode that changed something. Its own mode
     // rather than a flag, because while it is up the tweak mode's bindings must not run --
     // the stick answering the question must not also be moving the thing being asked about.
@@ -346,6 +343,10 @@ enum RowKind {
     // One of a tab's subtabs, across the first line of its page. `tab` is the tab it is on and
     // `subtab` the subtab it opens.
     kRowSubtab,
+    // One thing on the Car damage page: `damageItem` says which, and DamageOverlay.h knows its
+    // range, its value and why it cannot be changed. A row on kSubtabEachWheel names the left
+    // front's item and stands for the open wheel's.
+    kRowDamage,
 };
 
 // THE TABS. Each setting lives on one, filed where somebody chasing the symptom would look:
@@ -358,12 +359,24 @@ enum MenuTab {
     kTabPerformance,
     kTabDisplay,
     kTabControls,
+    // Not on the strip: the Car damage page, opened by the Cockpit tab's row over the whole menu.
+    // It has buttons and subtabs of its own in the places of the menu's buttons and tabs, so the
+    // layout, the stick, the pointer and the draw work it as they work any tab.
+    kTabDamage,
     kTabCount
 };
+constexpr int kStripTabs = kTabDamage;
 constexpr int kTabNone = -1;
+// The Car damage page's buttons, as kTabNone is the menu's.
+constexpr int kTabDamageButtons = -2;
 
 // Input' subtabs: the bindings every player has, and the debug hotkeys with their switch.
 enum ControlsSubtab { kSubtabGeneral = 0, kSubtabDebug };
+
+// The Car damage page's: the car as a whole, then each wheel in DamageOverlay.h's order. A row
+// every wheel has is on kSubtabEachWheel, once.
+enum DamageSubtab { kSubtabCar = 0, kSubtabLF, kSubtabRF, kSubtabLR, kSubtabRR };
+constexpr int kSubtabEachWheel = -1;
 
 enum RowCommand {
     kCommandNone = 0,
@@ -373,7 +386,9 @@ enum RowCommand {
     kCommandHudTweak,
     kCommandPanelTweak,
     kCommandCameraTweak,
-    kCommandDamageTweak,
+    kCommandDamagePage,
+    kCommandDamageRepair,
+    kCommandDamageBack,
     kCommandSaveSettings,
     kCommandResetSettings,
 };
@@ -404,6 +419,8 @@ struct MenuRow {
     // On a tab with subtabs, the subtab the row is on; for a kRowSubtab the subtab it opens.
     // 0 on every other tab.
     int subtab;
+    // kRowDamage: its DamageItem.
+    int damageItem;
 };
 
 // pribluda's rows. The overlay is a separate mod and a GEM+ patch, so an install can
@@ -443,6 +460,8 @@ bool gplMenuFixed() { return g_options.vrGplMenuMode == 1; }
 // The debug hotkeys' rows are on the page while they are polled.
 bool debugKeysOn() { return g_options.debugKeys; }
 bool pribludaDebugKeyOffered() { return debugKeysOn() && pribludaRowOffered(); }
+// GPL bends and reads the toe of the front wheels alone.
+bool frontWheelPageOpen();
 
 // The root page. Every row here changes a live value and nothing else; Save settings is what
 // writes them to gplvr.ini, so a page of experiments is thrown away by not pressing it.
@@ -496,10 +515,8 @@ MenuRow g_rows[] = {
     {"Mirror setup", kRowAction, kCommandMirrorTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Enter mirror tweaking mode to tune car mirrors", kTabCockpit, nullptr,
      mirrorSetupAvailable},
-    {"Car damage", kRowAction, kCommandDamageTweak, nullptr, nullptr, nullptr, 0, 0, 0,
-     "Damage or repair your car\n"
-     "Suspension is level-only: a bent toe or camber needs a car Reset",
-     kTabCockpit, nullptr, damageEditAvailable},
+    {"Car damage", kRowAction, kCommandDamagePage, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Damage or repair your car", kTabCockpit, nullptr, damageEditAvailable},
     // vrHudMode: 0 off, 1 fixed in the car, 2 head-locked.
     {"Pribluda mode", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudMode, nullptr, 0,
      2, 1,
@@ -636,6 +653,84 @@ MenuRow g_rows[] = {
     {"Pribluda layout", kRowKey, kCommandNone, nullptr, &g_options.vrHudTweakKey, nullptr, 0, 0,
      0, "Enters and leaves keyboard Pribluda layout editing, saving the layout", kTabControls,
      pribludaDebugKeyOffered, nullptr, kSubtabDebug},
+
+    // The Car damage page. What a row's help promises is what report 114 found GPL doing with the
+    // value, and the ones nothing in the car reads say so.
+    {"Repair car", kRowAction, kCommandDamageRepair, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Repair everything, suspension bends included. Lost wheels are fitted back if the car stands still",
+     kTabDamageButtons},
+    {"Back", kRowAction, kCommandDamageBack, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Back to the VR menu", kTabDamageButtons},
+
+    {"Car", kRowSubtab, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0, "", kTabDamage, nullptr,
+     nullptr, kSubtabCar},
+    {"Left front", kRowSubtab, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0, "", kTabDamage,
+     nullptr, nullptr, kSubtabLF},
+    {"Right front", kRowSubtab, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0, "", kTabDamage,
+     nullptr, nullptr, kSubtabRF},
+    {"Left rear", kRowSubtab, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0, "", kTabDamage,
+     nullptr, nullptr, kSubtabLR},
+    {"Right rear", kRowSubtab, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0, "", kTabDamage,
+     nullptr, nullptr, kSubtabRR},
+
+    {"Engine", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Loses power and fails more often. At 100% the engine is blown", kTabDamage, nullptr, nullptr,
+     kSubtabCar, kDamageEngine},
+    {"Electrics", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Cuts engine power unevenly. At 3 the engine has none", kTabDamage, nullptr, nullptr,
+     kSubtabCar, kDamageElectrics},
+    {"Oil leak", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Drains the oil: pressure drops and the engine overheats. Repairing it adds no oil",
+     kTabDamage, nullptr, nullptr, kSubtabCar, kDamageOilLeak},
+    {"Coolant leak", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Drains the water: the engine overheats. Repairing it adds no water", kTabDamage, nullptr,
+     nullptr, kSubtabCar, kDamageCoolantLeak},
+    {"Fuel leak", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Drains the fuel. Repairing it adds no fuel", kTabDamage, nullptr, nullptr, kSubtabCar,
+     kDamageFuelLeak},
+    {"Fire", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Burns only with a fuel leak, as strong as the leak is", kTabDamage, nullptr, nullptr,
+     kSubtabCar, kItemFlag + kFlagFire},
+    {"Out of fuel", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "GPL sets this when the tank runs dry. Changing it adds or removes no fuel", kTabDamage,
+     nullptr, nullptr, kSubtabCar, kItemFlag + kFlagOutOfFuel},
+    {"Fuel system", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Only shown in the damage table, GPL does nothing to the car with it", kTabDamage, nullptr,
+     nullptr, kSubtabCar, kDamageFuelSystem},
+    {"Gearbox failed", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Takes the pit crew time to repair, doesn't affect driving", kTabDamage, nullptr, nullptr,
+     kSubtabCar, kItemFlag + kFlagGearbox},
+    {"Clutch failed", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Takes the pit crew time to repair, doesn't affect driving", kTabDamage, nullptr, nullptr,
+     kSubtabCar, kItemFlag + kFlagClutch},
+    {"Radiator failed", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Takes the pit crew time to repair, doesn't affect driving", kTabDamage, nullptr, nullptr,
+     kSubtabCar, kItemFlag + kFlagRadiator},
+
+    {"Wheel", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Off: the wheel is gone. Stop the car to fit it back, with a new tyre", kTabDamage, nullptr,
+     nullptr, kSubtabEachWheel, kDamageTyre},
+    {"Toe bend", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Degrees the wheel is turned away from your garage setup", kTabDamage, frontWheelPageOpen,
+     nullptr, kSubtabEachWheel, kItemToe},
+    {"Camber bend", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Degrees the wheel leans away from your garage setup", kTabDamage, nullptr, nullptr,
+     kSubtabEachWheel, kItemCamber},
+    {"Spring damage", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "How much of the spring's stiffness is gone. At 100% the spring is broken", kTabDamage,
+     nullptr, nullptr, kSubtabEachWheel, kItemSpring},
+    {"Damper damage", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "How much of the damper's force is gone", kTabDamage, nullptr, nullptr, kSubtabEachWheel,
+     kItemDamper},
+    {"Suspension level", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "How badly GPL thinks this corner is hit. The bends above are what changes the handling",
+     kTabDamage, nullptr, nullptr, kSubtabEachWheel, kDamageSuspension},
+    {"Brakes", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Only shown in the damage table, GPL does nothing to the car with it", kTabDamage, nullptr,
+     nullptr, kSubtabEachWheel, kDamageBrakes},
+    {"Body", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Takes the pit crew time to repair, doesn't affect driving", kTabDamage, nullptr, nullptr,
+     kSubtabEachWheel, kDamageBody},
 };
 
 constexpr int kRowCount = static_cast<int>(sizeof(g_rows) / sizeof(g_rows[0]));
@@ -644,6 +739,22 @@ constexpr int kRowCount = static_cast<int>(sizeof(g_rows) / sizeof(g_rows[0]));
 // the driver left it.
 int g_openTab = kTabHeadset;
 int g_openSubtab[kTabCount] = {};
+
+// The Car damage page is up in place of the strip and its tabs.
+bool damagePageOpen() { return g_openTab == kTabDamage; }
+
+// The wheel whose subtab is open on it, 0..3 in LF RF LR RR order; 0 on the car's own.
+int openWheel() {
+    int subtab = g_openSubtab[kTabDamage];
+    return subtab >= kSubtabLF && subtab <= kSubtabRR ? subtab - kSubtabLF : 0;
+}
+
+bool frontWheelPageOpen() { return openWheel() < 2; }
+
+// The DamageItem a kRowDamage row stands for now.
+int damageItemOf(const MenuRow& row) {
+    return row.damageItem + (row.subtab == kSubtabEachWheel ? openWheel() : 0);
+}
 
 // -- which rows are on the page -----------------------------------------------------------
 //
@@ -656,6 +767,9 @@ int g_openSubtab[kTabCount] = {};
 //
 // A TAB WITH SUBTABS has them side by side on the first line of its page, and the open
 // subtab's rows below them.
+//
+// THE CAR DAMAGE PAGE replaces the buttons and the strip with its own: its two buttons beside the
+// title, its subtabs where the tabs were, and the open subtab's rows below.
 //
 // THE PAGE IS AS TALL AS ITS TALLEST TAB, whichever tab is open, so switching tabs moves
 // nothing that stays: the buttons and the strip keep their place under the pointer, and a
@@ -671,6 +785,7 @@ bool rowOffered(int row) {
 
 bool rowAvailable(int row) {
     if (row < 0 || row >= kRowCount) return false;
+    if (g_rows[row].kind == kRowDamage) return !damageItemRefusal(damageItemOf(g_rows[row]));
     return !g_rows[row].available || g_rows[row].available();
 }
 
@@ -689,25 +804,30 @@ bool tabHasSubtabs(int tab) { return subtabCount(tab) > 0; }
 // A setting on `tab`'s `subtab` that is on the page, as opposed to a button, a tab of the strip
 // or a subtab.
 bool rowOnSubtab(int row, int tab, int subtab) {
-    return rowOffered(row) && g_rows[row].kind != kRowTab && g_rows[row].kind != kRowSubtab &&
-           g_rows[row].tab == tab && g_rows[row].subtab == subtab;
+    const MenuRow& item = g_rows[row];
+    return rowOffered(row) && item.kind != kRowTab && item.kind != kRowSubtab && item.tab == tab &&
+           (item.subtab == subtab || (item.subtab == kSubtabEachWheel && subtab >= kSubtabLF));
 }
 
 // The open tab's subtab line, or -1 when it has no subtabs.
-int subtabLine() { return tabHasSubtabs(g_openTab) ? kFirstRowLine : -1; }
+int subtabLine() {
+    if (damagePageOpen()) return kTabLine;
+    return tabHasSubtabs(g_openTab) ? kFirstRowLine : -1;
+}
 
 // The line `row` is drawn on, or -1 when it is not on the page: refused, or on a tab or subtab
 // that is not open.
 int rowLine(int row) {
     if (!rowOffered(row)) return -1;
     const MenuRow& item = g_rows[row];
-    if (item.kind == kRowTab) return kTabLine;
-    if (item.tab == kTabNone) return kButtonLine;
+    if (item.kind == kRowTab) return damagePageOpen() ? -1 : kTabLine;
+    if (item.tab == kTabNone) return damagePageOpen() ? -1 : kButtonLine;
+    if (item.tab == kTabDamageButtons) return damagePageOpen() ? kButtonLine : -1;
     if (item.tab != g_openTab) return -1;
-    if (item.kind == kRowSubtab) return kFirstRowLine;
+    if (item.kind == kRowSubtab) return subtabLine();
     int subtab = g_openSubtab[g_openTab];
-    if (item.subtab != subtab) return -1;
-    int line = kFirstRowLine + (tabHasSubtabs(g_openTab) ? 1 : 0);
+    if (!rowOnSubtab(row, g_openTab, subtab)) return -1;
+    int line = kFirstRowLine + (subtabLine() == kFirstRowLine ? 1 : 0);
     for (int i = 0; i < row; ++i)
         if (rowOnSubtab(i, g_openTab, subtab)) ++line;
     return line;
@@ -720,10 +840,10 @@ bool stripLine(int line) {
 
 int lineCount() {
     int tallest = 0;
-    for (int tab = 0; tab < kTabCount; ++tab) {
+    for (int tab = 0; tab < (damagePageOpen() ? kTabCount : kStripTabs); ++tab) {
         int subtabs = subtabCount(tab);
         for (int subtab = 0; subtab < (subtabs ? subtabs : 1); ++subtab) {
-            int rows = subtabs ? 1 : 0;  // the subtab line
+            int rows = subtabs && tab != kTabDamage ? 1 : 0;  // the subtab line
             for (int row = 0; row < kRowCount; ++row)
                 if (rowOnSubtab(row, tab, subtab)) ++rows;
             if (rows > tallest) tallest = rows;
@@ -760,9 +880,9 @@ int rowColumn(int row) {
 }
 
 // The part of the page's width a line's rows divide between them, in panel fractions. The
-// buttons leave the left of their line to the title.
+// buttons leave the left of their line to the title, and the Car damage page has two of them.
 void lineSpan(int line, float& left, float& right) {
-    left = line == kButtonLine ? 0.22f : 0.02f;
+    left = line != kButtonLine ? 0.02f : damagePageOpen() ? 0.50f : 0.22f;
     right = 0.98f;
 }
 
@@ -796,7 +916,7 @@ void openSubtab(int subtab) {
 }
 
 void openTab(int tab) {
-    if (tab < 0 || tab >= kTabCount || tab == g_openTab) return;
+    if (tab < 0 || tab >= kStripTabs || tab == g_openTab) return;
     g_openTab = tab;
     logf("vr menu: %s tab", g_rows[tabRow(tab)].label);
 }
@@ -817,6 +937,12 @@ void notice(const char* text) {
     _snprintf_s(g_notice, sizeof(g_notice), _TRUNCATE, "%s", text);
     g_noticeUntil = menuNow() + kNoticeSeconds;
     logf("vr menu: %s", text);
+}
+
+// A refusal met again on every poll of a drag or a held stick: said once while it shows.
+void noticeRefusal(const char* why) {
+    if (!std::strncmp(g_notice, why, sizeof(g_notice) - 1) && menuNow() < g_noticeUntil) return;
+    notice(why);
 }
 
 // THE RENDERER THE DRIVER CHOSE IS NOT DRAWING THIS TRACK. Said in the warning colour above the
@@ -1296,8 +1422,7 @@ Surface hudPanelSurface();
 
 bool tweakMode() {
     return g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::HudTweak ||
-           g_state.mode == Mode::PanelTweak || g_state.mode == Mode::CameraTweak ||
-           g_state.mode == Mode::DamageTweak;
+           g_state.mode == Mode::PanelTweak || g_state.mode == Mode::CameraTweak;
 }
 
 Surface drawnSurface() {
@@ -1350,10 +1475,8 @@ bool tweakPanelPlacement(const HudPlacement*& placement, int32_t& space, int& te
     bool sized =
         pribludaPanelSize(texelWidth, texelHeight) && texelWidth > 0 && texelHeight > 0;
     // Camera position hangs where mirror setup does, for the same reason: what is being
-    // adjusted is the world in front of the driver, and the quad must stay out of it. Car damage
-    // too: a driver editing it while driving needs the road clear.
-    if (g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak ||
-        g_state.mode == Mode::DamageTweak) {
+    // adjusted is the world in front of the driver, and the quad must stay out of it.
+    if (g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak) {
         if (!sized) {
             texelWidth = kStripCanvasWidth;
             texelHeight = kStripCanvasHeight;
@@ -1608,6 +1731,9 @@ void rowValueText(const MenuRow& row, char* out, size_t size) {
             else
                 hotkeyBindingText(row.intValue, out, size);
             break;
+        case kRowDamage:
+            damageItemText(damageItemOf(row), out, size);
+            break;
         default:
             out[0] = '\0';
             break;
@@ -1655,7 +1781,24 @@ float rowFraction(const MenuRow& row) {
         float f = (static_cast<float>(*row.intValue) - row.low) / span;
         return f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
     }
+    if (row.kind == kRowDamage) {
+        DamageItemRange range;
+        float           value = 0.0f;
+        int             item = damageItemOf(row);
+        if (!damageItemRange(item, range) || range.toggle || !damageItemValue(item, value))
+            return -1.0f;
+        float f = (value - range.low) / (range.high - range.low);
+        return f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
+    }
     return -1.0f;
+}
+
+// Where the bar's filled part starts from: the left end, or for a bend, which goes both ways, the
+// middle, so a straight one has nothing filled.
+float rowFillOrigin(const MenuRow& row) {
+    DamageItemRange range;
+    if (row.kind != kRowDamage || !damageItemRange(damageItemOf(row), range)) return 0.0f;
+    return -range.low / (range.high - range.low);
 }
 
 // -- stick navigation --------------------------------------------------------------------
@@ -1784,6 +1927,65 @@ void resetRow(int row) {
     notice(text);
 }
 
+// -- the Car damage page --------------------------------------------------------------------
+//
+// A page over the menu rather than a mode beside it: the same rows, stick, pointer and panel. It
+// has no file and nothing to save, because every edit already is the car.
+
+void openDamagePage() {
+    g_openTab = kTabDamage;
+    g_state.hovered = firstRow();
+    g_state.stickOwnsHighlight = true;
+    logf("vr menu: car damage opened");
+}
+
+// Back to the Cockpit tab, with the highlight on the row that opened the page.
+void leaveDamagePage(const char* why) {
+    State& state = g_state;
+    if (!damagePageOpen()) return;
+    g_openTab = kTabCockpit;
+    for (int row = 0; row < kRowCount; ++row)
+        if (g_rows[row].command == kCommandDamagePage) state.hovered = row;
+    state.stickOwnsHighlight = true;
+    state.pressed = -1;
+    state.draggingSlider = false;
+    logf("vr menu: car damage closed%s", why);
+}
+
+// Write one item and say in the footer why it would not change.
+void setDamageRow(const MenuRow& row, float value) {
+    int item = damageItemOf(row);
+    if (const char* why = damageItemRefusal(item))
+        noticeRefusal(why);
+    else
+        damageItemSet(item, value);
+}
+
+// A damage row that is on or off, with no bar to drag.
+bool damageToggle(const MenuRow& row) {
+    DamageItemRange range;
+    return row.kind == kRowDamage && damageItemRange(damageItemOf(row), range) && range.toggle;
+}
+
+void flipDamageRow(const MenuRow& row) {
+    float value = 0.0f;
+    damageItemValue(damageItemOf(row), value);
+    setDamageRow(row, value != 0.0f ? 0.0f : 1.0f);
+}
+
+void repairCar() {
+    const char* left = nullptr;
+    bool        changed = damageRepairAll(left);
+    char        text[200] = {};
+    if (left)
+        _snprintf_s(text, sizeof(text), _TRUNCATE, "%s. %s",
+                    changed ? "Car repaired in part" : "Not repaired", left);
+    else
+        _snprintf_s(text, sizeof(text), _TRUNCATE, "%s",
+                    changed ? "Car repaired" : "Nothing to repair");
+    notice(text);
+}
+
 bool saveSettings();
 
 void runCommand(int command) {
@@ -1850,12 +2052,18 @@ void runCommand(int command) {
             }
             enterMode(Mode::CameraTweak, g_state.hand);
             break;
-        case kCommandDamageTweak:
+        case kCommandDamagePage:
             if (!damageEditAvailable()) {
                 notice("Car damage can only be edited while driving");
                 break;
             }
-            enterMode(Mode::DamageTweak, g_state.hand);
+            openDamagePage();
+            break;
+        case kCommandDamageRepair:
+            repairCar();
+            break;
+        case kCommandDamageBack:
+            leaveDamagePage("");
             break;
         case kCommandSaveSettings:
             saveSettings();
@@ -2056,6 +2264,7 @@ void activateRow(int row) {
         setRowInt(item, *item.intValue == static_cast<int>(item.low)
                             ? static_cast<int>(item.high)
                             : static_cast<int>(item.low));
+    if (damageToggle(item)) flipDamageRow(item);
 }
 
 // A slider or a choice being dragged: the pointer's position across the row's track IS
@@ -2085,6 +2294,12 @@ void dragRow(int row, float u) {
         setRowInt(item, rateValue(item, static_cast<int>(std::floor(fraction * span + 0.5f))));
         return;
     }
+    DamageItemRange range;
+    if (item.kind == kRowDamage && damageItemRange(damageItemOf(item), range)) {
+        float steps = std::floor(fraction * (range.high - range.low) / range.step + 0.5f);
+        setDamageRow(item, range.low + steps * range.step);
+        return;
+    }
     if ((item.kind == kRowChoiceInt || item.kind == kRowNamedInt) && item.intValue) {
         const int low = static_cast<int>(item.low);
         const int high = static_cast<int>(item.high);
@@ -2102,8 +2317,8 @@ void dragRow(int row, float u) {
 // The row the stick lands on when it moves onto `line`: the open tab on the strip, the button
 // last highlighted on the button line, the one row anywhere else.
 int entryRow(int line) {
-    if (line == kTabLine) return tabRow(g_openTab);
     if (line == subtabLine()) return subtabRow(g_openSubtab[g_openTab]);
+    if (line == kTabLine) return tabRow(g_openTab);
     if (line == kButtonLine) {
         int row = lineRow(line, g_state.buttonColumn);
         return row >= 0 ? row : lineRow(line, 0);
@@ -2184,6 +2399,18 @@ void adjustWithStick(const VrHandInput& hand, float seconds) {
         if (value != *item.floatValue) *item.floatValue = value;
         return;
     }
+    // A bend and the engine sweep like a slider, the levels step like a choice below. A held stick
+    // passes zero without stopping, so a straight wheel is the stick click's to give back.
+    DamageItemRange range;
+    if (item.kind == kRowDamage && damageItemRange(damageItemOf(item), range) && range.sweeps) {
+        if (x == 0.0f || seconds <= 0.0f) return;
+        if (const char* why = damageItemRefusal(damageItemOf(item)))
+            noticeRefusal(why);
+        else
+            damageItemSweep(damageItemOf(item),
+                            x * (range.high - range.low) * seconds / kSliderSweepSeconds);
+        return;
+    }
 
     const int step = stickDetent(x, g_state.adjustDetent, g_state.adjustRepeatAt, qpcNow(),
                                  g_state.frequency);
@@ -2191,6 +2418,14 @@ void adjustWithStick(const VrHandInput& hand, float seconds) {
 
     if (item.kind == kRowRateInt && item.intValue) {
         setRowInt(item, rateValue(item, rateRank(item, *item.intValue) + step));
+        return;
+    }
+    if (item.kind == kRowDamage) {
+        float value = 0.0f;
+        if (range.toggle)
+            flipDamageRow(item);
+        else if (damageItemValue(damageItemOf(item), value))
+            setDamageRow(item, value + static_cast<float>(step) * range.step);
         return;
     }
     if ((item.kind == kRowChoiceInt || item.kind == kRowNamedInt) && item.intValue) {
@@ -2224,7 +2459,6 @@ TweakTarget targetOf(Mode mode) {
         case Mode::HudTweak: return TweakTarget::HudElement;
         case Mode::PanelTweak: return TweakTarget::HudPanel;
         case Mode::CameraTweak: return TweakTarget::Camera;
-        case Mode::DamageTweak: return TweakTarget::Damage;
         default: return TweakTarget::None;
     }
 }
@@ -2512,18 +2746,6 @@ void tweakSummary(Mode mode, char* out, size_t size) {
                             cameraConfigDirectionName(selected), cameraConfigValue(selected));
             break;
         }
-        // The part and its level, or why it cannot be changed now: the table above shows the
-        // whole car, and this says what the stick is about to do.
-        case Mode::DamageTweak: {
-            int         field = damageSelected();
-            const char* why = damageFieldRefusal(field);
-            if (why)
-                _snprintf_s(out, size, _TRUNCATE, "%s: %s", damageFieldName(field), why);
-            else
-                _snprintf_s(out, size, _TRUNCATE, "Car damage: %s %d of %d", damageFieldName(field),
-                            damageFieldValue(field), damageFieldMax(field));
-            break;
-        }
         default:
             out[0] = '\0';
             break;
@@ -2535,6 +2757,8 @@ void tweakSummary(Mode mode, char* out, size_t size) {
 void closeMenu(const char* why) {
     if (g_state.mode == Mode::Closed) return;
     hotkeyCaptureCancel(" -- the VR menu closed");
+    // The menu reopens on the tab the page was opened from.
+    leaveDamagePage(" with the menu");
     logf("vr menu: closed%s", why ? why : "");
     g_state.mode = Mode::Closed;
     g_state.hand = -1;
@@ -2660,12 +2884,6 @@ void enterMode(Mode mode, int hand) {
                  "trigger picks X/Y/Z, stick moves along it, stick click resets, grip leaves");
             break;
         }
-        case Mode::DamageTweak:
-            logf("vr menu: car damage from the %s hand -- %s",
-                 hand == kHandLeft ? "left" : "right",
-                 "trigger/A pick a part, stick changes it, B repairs it, stick click repairs the "
-                 "car, grip leaves");
-            break;
         default:
             break;
     }
@@ -2757,7 +2975,6 @@ const char* modeName(Mode mode) {
         case Mode::HudTweak: return "Pribluda layout";
         case Mode::PanelTweak: return "Pribluda position";
         case Mode::CameraTweak: return "camera position";
-        case Mode::DamageTweak: return "car damage";
         default: return "the menu";
     }
 }
@@ -3581,6 +3798,10 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             wrapInto(block, slot, width, open);
             return;
         }
+        // A damage row that is greyed out says why first.
+        if (item.kind == kRowDamage)
+            if (const char* why = damageItemRefusal(damageItemOf(item)))
+                wrapInto(block, slot, width, why);
         wrapInto(block, slot, width, item.help);
         return;
     }
@@ -3611,7 +3832,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             break;
         case Mode::HudTweak:
             add("%s: select the widget under your cursor", trigger);
-            add("%s + %s: change dashboard widget size", trigger, stick);
+            add("%s + %s: change size of the dash, or of the selected damage widget", trigger, stick);
             add("%s (Held): move the selected widget", grip);
             add("%s: move the selected widget", stick);
             add("%s click: reset selected widget state", stick);
@@ -3650,14 +3871,6 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             add("%s up/down on cockpit scale: make the cockpit bigger/smaller", stick);
             add("%s left/right: move the camera left/right", stick);
             add("%s click: reset camera position", stick);
-            add("%s: go back to VR menu", grip);
-            break;
-        case Mode::DamageTweak:
-            add("%s / %s: next / previous part", trigger, controlName(kInputPrimary));
-            add("%s up/down: more/less damage on the selected part", stick);
-            add("%s: repair the selected part", controlName(kInputSecondary));
-            add("%s click: repair the whole car", stick);
-            add("Suspension is level-only: a bent toe or camber needs a car Reset");
             add("%s: go back to VR menu", grip);
             break;
         default:
@@ -3778,19 +3991,6 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
         float most = g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak
                          ? h
                          : h * 0.55f;
-
-        // Car damage: the whole table at the top, the selected part marked, on a backdrop of its
-        // own -- the quad hangs where the Pribluda panel does by default, over its widgets -- and
-        // the band takes what is left below it.
-        if (g_state.mode == Mode::DamageTweak) {
-            float tableWidth = 0.0f;
-            float tableHeight = 0.0f;
-            float margin = kHelpMargin;
-            damageOverlayDrawTable(gl, kVrTextSmall, margin, margin, damageSelected(), 0.85f,
-                                   tableWidth, tableHeight);
-            most = h - (tableHeight + margin * 2.0f);
-            if (most < readout) most = readout;
-        }
         if (readout + hints > most) hints = most - readout;
         if (hints < 0.0f) hints = 0.0f;
         float bandHeight = readout + hints;
@@ -3951,14 +4151,18 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
     float band = (h - footer) / static_cast<float>(lines);
 
     gl.color4f(0.88f, 0.91f, 0.97f, 1.0f);
-    canvasText(gl, kVrTextBody, 20.0f, band * 0.5f, "GPLVR");
-    // The release version after it, smaller and dimmer, from project(gplvr VERSION ...).
-    char version[32] = {};
-    _snprintf_s(version, sizeof(version), _TRUNCATE, "v%s", buildVersion());
-    gl.color4f(0.62f, 0.70f, 0.82f, 1.0f);
-    canvasText(gl, kVrTextSmall,
-               20.0f + static_cast<float>(vrTextWidth(kVrTextBody, "GPLVR")) + 10.0f, band * 0.5f,
-               version);
+    if (damagePageOpen()) {
+        canvasText(gl, kVrTextBody, 20.0f, band * 0.5f, "Car damage");
+    } else {
+        canvasText(gl, kVrTextBody, 20.0f, band * 0.5f, "GPLVR");
+        // The release version after it, smaller and dimmer, from project(gplvr VERSION ...).
+        char version[32] = {};
+        _snprintf_s(version, sizeof(version), _TRUNCATE, "v%s", buildVersion());
+        gl.color4f(0.62f, 0.70f, 0.82f, 1.0f);
+        canvasText(gl, kVrTextSmall,
+                   20.0f + static_cast<float>(vrTextWidth(kVrTextBody, "GPLVR")) + 10.0f,
+                   band * 0.5f, version);
+    }
 
     // THE BUTTONS AND THE STRIP: boxes side by side, each with its label centred. The open tab
     // is filled and underlined so it reads as the page below it; the highlight is the same
@@ -4068,9 +4272,18 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
             canvasQuad(gl, trackLeft, centre - band * 0.16f, trackRight,
                        centre + band * 0.16f);
             gl.color4f(0.45f, 0.70f, 0.95f, 1.0f);
-            canvasQuad(gl, trackLeft, centre - band * 0.16f,
-                       trackLeft + (trackRight - trackLeft) * fraction,
-                       centre + band * 0.16f);
+            float origin = rowFillOrigin(item);
+            float from = fraction < origin ? fraction : origin;
+            float to = fraction < origin ? origin : fraction;
+            canvasQuad(gl, trackLeft + (trackRight - trackLeft) * from, centre - band * 0.16f,
+                       trackLeft + (trackRight - trackLeft) * to, centre + band * 0.16f);
+            // The middle of a bar that goes both ways, where the setup has it.
+            if (origin > 0.0f) {
+                float middle = trackLeft + (trackRight - trackLeft) * origin;
+                gl.color4f(0.94f, 0.96f, 1.0f, 1.0f);
+                canvasQuad(gl, middle - 1.0f, centre - band * 0.24f, middle + 1.0f,
+                           centre + band * 0.24f);
+            }
         }
 
         if (rowAvailable(row))
@@ -4179,14 +4392,6 @@ void buildCanvasSignature(char* out, size_t size, int width, int height) {
                         "%s|%08X|%08X", summary, footer, hudTweakHash(width, height));
             return;
         }
-        // The damage table changes with the car and while its heat fades, with nothing else on
-        // the canvas moving.
-        if (g_state.mode == Mode::DamageTweak) {
-            _snprintf_s(out + written, size - static_cast<size_t>(written), _TRUNCATE,
-                        "%s|%08X|%08X", summary, footer,
-                        damageOverlayPictureVersion(static_cast<int>(kMenuRebuildHz)));
-            return;
-        }
         _snprintf_s(out + written, size - static_cast<size_t>(written), _TRUNCATE, "%s|%08X",
                     summary, footer);
         return;
@@ -4202,6 +4407,9 @@ void buildCanvasSignature(char* out, size_t size, int width, int height) {
     char value[64] = {};
     for (int row = 0; row < kRowCount && used > 0 && static_cast<size_t>(used) + 40 < size;
          ++row) {
+        // Only what is on the page: the whole table's values are longer than the signature, and a
+        // row past its end would change without the canvas being rebuilt.
+        if (rowLine(row) < 0) continue;
         rowValueText(g_rows[row], value, sizeof(value));
         // The fill is quantised, so a slider dragged by less than a five-hundredth of its
         // track does not rebuild the canvas for a change nobody can see.
@@ -4277,11 +4485,8 @@ void vrMenuPoll() {
         enterMode(Mode::Menu, state.hand);
     }
     // Car damage loses its record off the driving screen (the garage, the pause menu).
-    if (state.mode == Mode::DamageTweak && !frontEnd && !damageEditAvailable() &&
-        state.hand >= 0 && state.hand < kHands) {
-        logf("vr menu: car damage closed -- the player's damage record is not readable now");
-        enterMode(Mode::Menu, state.hand);
-    }
+    if (damagePageOpen() && !damageEditAvailable())
+        leaveDamagePage(" -- the player's damage record is not readable now");
 
     if (frontEnd && state.mode == Mode::Closed) {
         if (keys.toggle) {
@@ -4393,7 +4598,9 @@ void vrMenuPoll() {
     if (hotkeyCaptureBusy()) return;
 
     if (back) {
-        if (state.mode == Mode::Menu) {
+        if (state.mode == Mode::Menu && damagePageOpen()) {
+            leaveDamagePage("");
+        } else if (state.mode == Mode::Menu) {
             closeMenu(" -- the grip");
         } else if (state.mode == Mode::Confirm) {
             // A tap on the dialog is Cancel: the safe answer to a question nobody meant to
@@ -4415,8 +4622,7 @@ void vrMenuPoll() {
             // So: nothing changed, leave silently. Something changed, ask -- because the
             // adjustment stays live either way and "did that get saved?" is not a question a
             // driver should have to answer by quitting and looking.
-            // Car damage has nothing to save: every edit already is the car.
-            int changed = state.mode == Mode::DamageTweak ? 0 : snapshotChanged();
+            int changed = snapshotChanged();
             if (!changed) {
                 enterMode(Mode::Menu, state.hand);
             } else {
@@ -4594,7 +4800,12 @@ void vrMenuPoll() {
             activateRow(state.hovered);
             return;
         }
-        resetRow(state.hovered);
+        // A part's default is undamaged. resetRow leaves these alone, so Reset VR settings, which
+        // walks every row, repairs nothing.
+        if (kind == kRowDamage)
+            setDamageRow(g_rows[state.hovered], 0.0f);
+        else
+            resetRow(state.hovered);
     }
 
     // The stick only adjusts while the trigger is not doing something of its own, so a
@@ -4617,7 +4828,9 @@ void vrMenuPoll() {
                                (g_rows[state.pressed].kind == kRowSliderFloat ||
                                 g_rows[state.pressed].kind == kRowChoiceInt ||
                                 g_rows[state.pressed].kind == kRowRateInt ||
-                                g_rows[state.pressed].kind == kRowNamedInt);
+                                g_rows[state.pressed].kind == kRowNamedInt ||
+                                (g_rows[state.pressed].kind == kRowDamage &&
+                                 !damageToggle(g_rows[state.pressed])));
         if (state.draggingSlider) dragRow(state.pressed, state.pointerU);
     } else if (triggerDown && state.draggingSlider && state.pointerOn) {
         dragRow(state.pressed, state.pointerU);
@@ -4920,7 +5133,6 @@ bool vrMenuFormatStatus(char* out, size_t size) {
         case Mode::HudTweak: modeName = "HUD tweak"; break;
         case Mode::PanelTweak: modeName = "panel tweak"; break;
         case Mode::CameraTweak: modeName = "camera tweak"; break;
-        case Mode::DamageTweak: modeName = "car damage"; break;
         case Mode::Confirm: modeName = "save changes?"; break;
         case Mode::Reset: modeName = "reset what?"; break;
         case Mode::Help: modeName = "help"; break;
@@ -4936,7 +5148,7 @@ bool vrMenuFormatStatus(char* out, size_t size) {
                 modeName, state.opens, state.commands, state.draws, refused,
                 refused ? " -- mostly " : "", refused ? drawRefusalName(worst) : "",
                 state.rayHits, state.rayMisses, state.rayDraws,
-                g_rows[tabRow(g_openTab)].label, state.hovered,
+                damagePageOpen() ? "Car damage" : g_rows[tabRow(g_openTab)].label, state.hovered,
                 state.stickOwnsHighlight ? "stick" : "pointer");
 
     state.draws = 0;

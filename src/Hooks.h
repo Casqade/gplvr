@@ -772,10 +772,14 @@ struct Options {
     // window moved to another monitor mid-race gets the frame scaled rather than cropped.
     bool flatOffscreenFrame = false;
 
-    // Flat mode: the player car's damage table (DamageOverlay.h) over the frame at the left edge
-    // while driving. In VR the table is a widget on the Pribluda panel instead, placed and shown
-    // from gplvr_pribluda.ini's [damage] section like the others.
-    bool flatDamageOverlay = true;
+    // Flat mode: the player car's damage table (DamageOverlay.h) over the frame while driving. X
+    // and Y are its top-left corner in fractions of the frame, and Size multiplies its text, which
+    // is a fiftieth of the frame's height at 1. In VR the table is a widget on the Pribluda panel
+    // instead, placed, sized and shown from gplvr_pribluda.ini's [damage] section.
+    bool  flatDamageOverlay = true;
+    float flatDamageOverlayX = 0.01f;
+    float flatDamageOverlayY = 0.33f;
+    float flatDamageOverlaySize = 1.0f;
 
     // Multiply the runtime's RECOMMENDED per-eye render size.
     //

@@ -124,7 +124,13 @@ bool pribludaElementSetPosition(int element, float x, float y);
 // there is no separate factory value, so this is what a reset goes back to and what a
 // slider draws as its home mark.
 bool pribludaElementFilePosition(int element, float& x, float& y);
-bool pribludaElementResetPosition(int element);
+// Back to the file's position, and its text size where it has one.
+bool pribludaElementReset(int element);
+
+// The damage table's text size, as a multiple of the panel's own: the one element whose text gplvr
+// draws. -1 for every other.
+float pribludaElementTextSize(int element);
+bool  pribludaElementSetTextSize(int element, float size);
 
 // The element's show flag in pribluda itself: 0 or 1, -1 before pribluda is bound. Setting it
 // is what the element's hotkey does, overlayBoards included, so it reaches the monitor, the
@@ -138,7 +144,7 @@ float pribludaDashWidth();
 bool  pribludaSetDashWidth(float fraction);
 
 // Write the layout to gplvr_pribluda.ini, as leaving the keyboard mode does: every
-// position, the dash's width and every show flag the file sets.
+// position, the dash's width, the damage table's size and every show flag the file sets.
 void pribludaLayoutSave();
 
 // True while the KEYBOARD tweak mode holds the panel. The tweak API refuses while it does.
