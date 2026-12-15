@@ -123,15 +123,12 @@ struct Physics {
     LONGLONG mismatchSince = 0;
     bool     reportedMismatch = false;
 
-    // The player's car and record, set by the render thread's sample.
+    // The player's car, set by the render thread's sample.
     uintptr_t car = 0;
-    uint32_t* record = nullptr;
 
     // Left by the render thread, taken by the sim thread. The value is written before its flag.
     float         bend[kBendCount] = {};
     volatile LONG bendWaiting[kBendCount] = {};
-    int           refitLevel[4] = {};
-    volatile LONG refitWaiting[4] = {};
     // Anything waiting at all, so an idle tick costs one read.
     volatile LONG waiting = 0;
 
@@ -272,33 +269,14 @@ bool applyBend(int bend, float value) {
     return true;
 }
 
-int tyreState(const uint32_t* record, int wheel) { return (record[2] >> (8 + 2 * wheel)) & 3; }
-
 bool standing() { return floatAt(g_physics.car + kCarSpeed) < kStandingSpeed; }
-
-// On the sim thread: what the pit crew does (gpl_pitCrewWheelStep), in its order.
-bool applyRefit(int wheel, int level) {
-    const Physics& p = g_physics;
-    if (tyreState(p.record, wheel) != 3 || !standing()) return false;
-    reinterpret_cast<TyreResetFn>(kTyreReset)(wheel);
-    auto*    word = reinterpret_cast<volatile LONG*>(p.record + 2);
-    int      shift = 8 + 2 * wheel;
-    uint32_t mask = 3u << shift;
-    for (;;) {
-        LONG old = *word;
-        LONG next = static_cast<LONG>((static_cast<uint32_t>(old) & ~mask) |
-                                      (static_cast<uint32_t>(level) << shift));
-        if (InterlockedCompareExchange(word, next, old) == old) return true;
-    }
-}
 
 }  // namespace
 
-void damagePhysicsSample(uintptr_t car, uint32_t* record, bool suspensionUndamaged) {
+void damagePhysicsSample(uintptr_t car, bool suspensionUndamaged) {
     Physics& p = g_physics;
     resolve();
     p.car = car;
-    p.record = record;
     // Nothing can have been edited before this has held, so a bend on a car without suspension
     // damage is the arithmetic's own error.
     if (!p.resolved || p.verified || !suspensionUndamaged) {
@@ -374,26 +352,15 @@ const char* damageRefitRefusal() {
     return nullptr;
 }
 
-void damageWheelRefit(int wheel, int level) {
-    Physics& p = g_physics;
-    if (wheel < 0 || wheel > 3 || damageRefitRefusal()) return;
-    p.refitLevel[wheel] = level < 0 ? 0 : (level > 2 ? 2 : level);
-    InterlockedExchange(&p.refitWaiting[wheel], 1);
-    InterlockedExchange(&p.waiting, 1);
+bool damageNewTyre(int wheel) {
+    if (wheel < 0 || wheel > 3 || damageRefitRefusal()) return false;
+    reinterpret_cast<TyreResetFn>(kTyreReset)(wheel);
+    return true;
 }
 
-int damageWheelRefitPending(int wheel) {
-    const Physics& p = g_physics;
-    return wheel >= 0 && wheel < 4 && p.refitWaiting[wheel] ? p.refitLevel[wheel] : -1;
-}
-
-void damageSimTick() {
+void damagePhysicsSimTick() {
     Physics& p = g_physics;
     if (!p.waiting || !InterlockedExchange(&p.waiting, 0)) return;
-    for (int wheel = 0; wheel < 4; ++wheel) {
-        if (!InterlockedExchange(&p.refitWaiting[wheel], 0)) continue;
-        InterlockedIncrement(applyRefit(wheel, p.refitLevel[wheel]) ? &p.applied : &p.dropped);
-    }
     for (int bend = 0; bend < kBendCount; ++bend) {
         if (!InterlockedExchange(&p.bendWaiting[bend], 0)) continue;
         InterlockedIncrement(applyBend(bend, p.bend[bend]) ? &p.applied : &p.dropped);

@@ -7,6 +7,7 @@
 #include "Log.h"
 #include "MenuScale.h"
 #include "QuickMenu.h"
+#include "TaskRate.h"
 #include "VrText.h"
 
 #include <windows.h>
@@ -231,6 +232,14 @@ struct State {
     float  pending = 0.0f;
     double nudgedAt = 0.0;
 
+    // Record edits left by the render thread and taken by the sim thread, by DamageItem: the level
+    // plus one, 0 for none, so a value and its flag are one word. `waiting` is whether there is
+    // any, so an idle tick costs one read.
+    volatile LONG queued[kItemCount] = {};
+    volatile LONG waiting = 0;
+    volatile LONG applied = 0;
+    volatile LONG dropped = 0;
+
     // Why the last sample was not live, logged when it changes.
     const char* notLive = nullptr;
 
@@ -291,6 +300,13 @@ void resolve() {
          static_cast<int>(sizeof(kLayout) / sizeof(kLayout[0])));
 }
 
+uint32_t* recordAt(int car) {
+    const State& s = g_state;
+    return reinterpret_cast<uint32_t*>(s.at[kAtLiveCars] + car * kCarStride + s.at[kAtRecordOffset]);
+}
+
+int recordOwner(const uint32_t* record) { return static_cast<int>((record[0] >> 6) & 63); }
+
 // The player's record, or null with `why`.
 uint32_t* playerRecord(const char*& why) {
     State& s = g_state;
@@ -310,11 +326,10 @@ uint32_t* playerRecord(const char*& why) {
         return nullptr;
     }
     s.playerIndex = index;
-    auto* record = reinterpret_cast<uint32_t*>(s.at[kAtLiveCars] + index * kCarStride +
-                                               s.at[kAtRecordOffset]);
+    uint32_t* record = recordAt(index);
     // gpl_damageInit writes the car's index into d0 6..11, and the GEM+ getters find the car from
     // it, so a record that does not carry the player's index is not the player's.
-    int owner = static_cast<int>((record[0] >> 6) & 63);
+    int owner = recordOwner(record);
     s.recordOwner = owner;
     if (owner != index) {
         why = "the record at the player's car carries another car's index";
@@ -338,16 +353,22 @@ bool readRecord(const uint32_t* record, uint32_t (&out)[kRecordWords]) {
     return false;
 }
 
-// Replace the bits under `mask` of a record dword the sim thread may be writing too. False when it
-// already held them.
-bool writeBits(uint32_t* at, uint32_t mask, uint32_t bits) {
-    auto* word = reinterpret_cast<volatile LONG*>(at);
-    for (;;) {
-        LONG     old = *word;
-        uint32_t next = (static_cast<uint32_t>(old) & ~mask) | bits;
-        if (next == static_cast<uint32_t>(old)) return false;
-        if (InterlockedCompareExchange(word, static_cast<LONG>(next), old) == old) return true;
+// On the sim thread, between two steps: one edit into the record. GPL's own setters read a dword,
+// change it and store it without a lock, so an edit from any other thread could be overwritten by
+// one of them. False when the edit no longer fits the car.
+bool applyRecordEdit(uint32_t* record, int item, int level) {
+    if (item >= kItemFlag) {
+        FlagBits b = flagBits(item - kItemFlag);
+        record[b.word] = (record[b.word] & ~b.read) | (level ? b.set : 0);
+        return true;
     }
+    // A wheel that is off gets a new tyre before its state says it is on, as in the pits.
+    if (isTyre(item) && level != kWheelOff && fieldOf(record, item) == kWheelOff &&
+        !damageNewTyre(item - kDamageTyre))
+        return false;
+    Bits b = bitsOf(item);
+    record[b.word] = (record[b.word] & ~(b.mask << b.shift)) | (static_cast<uint32_t>(level) << b.shift);
+    return true;
 }
 
 void noteNotLive(const char* why) {
@@ -681,7 +702,26 @@ void damageOverlaySample() {
     bool bent = false;
     for (int wheel = 0; wheel < 4; ++wheel)
         bent = bent || fieldOf(record, kDamageSuspension + wheel) != 0;
-    damagePhysicsSample(reinterpret_cast<uintptr_t>(live) - s.at[kAtRecordOffset], live, !bent);
+    damagePhysicsSample(reinterpret_cast<uintptr_t>(live) - s.at[kAtRecordOffset], !bent);
+}
+
+void damageSimTick() {
+    State& s = g_state;
+    damagePhysicsSimTick();
+    if (!s.waiting || !InterlockedExchange(&s.waiting, 0)) return;
+
+    // Asked again here, because the render thread's answer is up to a tick old: the car may have
+    // left, or the crew may have started on it.
+    int       index = *reinterpret_cast<const int*>(s.at[kAtPlayerIndex]);
+    uint32_t* record = index >= 0 && index < kLiveCarCount ? recordAt(index) : nullptr;
+    bool      writable = record && recordOwner(record) == index &&
+                    *reinterpret_cast<const int*>(s.at[kAtCrewState]) == 0;
+    for (int item = 0; item < kItemCount; ++item) {
+        LONG taken = InterlockedExchange(&s.queued[item], 0);
+        if (!taken) continue;
+        bool done = writable && applyRecordEdit(record, item, static_cast<int>(taken) - 1);
+        InterlockedIncrement(done ? &s.applied : &s.dropped);
+    }
 }
 
 bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeight, int x, int y,
@@ -829,14 +869,18 @@ bool damageItemValue(int item, float& value) {
     if (!record) return false;
     if (item >= kItemToe && item < kItemFlag) return damageBendRead(item - kItemToe, value);
 
+    // An edit still on its way is what the car is about to have.
+    if (LONG waiting = g_state.queued[item]) {
+        value = static_cast<float>(waiting - 1);
+        return true;
+    }
     uint32_t copy[kRecordWords];
     if (!readRecord(record, copy)) std::memcpy(copy, g_state.record, sizeof(copy));
     if (item >= kItemFlag) {
         value = flagOf(copy, item - kItemFlag) ? 1.0f : 0.0f;
         return true;
     }
-    int refitted = isTyre(item) ? damageWheelRefitPending(item - kDamageTyre) : -1;
-    value = static_cast<float>(refitted >= 0 ? refitted : fieldOf(copy, item));
+    value = static_cast<float>(fieldOf(copy, item));
     return true;
 }
 
@@ -867,6 +911,8 @@ const char* damageItemRefusal(int item) {
     const char*     why = nullptr;
     const uint32_t* record = playerRecord(why);
     if (!record) return "Car damage can only be edited while driving";
+    // Every edit is applied from that hook.
+    if (!taskRateBgHooked()) return "Car damage can't be edited: no hook on GPL's physics, see gplvr.log";
     if (*reinterpret_cast<const int*>(g_state.at[kAtCrewState]) != 0)
         return "The pit crew is working on the car";
     if (item >= kItemToe && item < kItemFlag) return damageBendRefusal();
@@ -881,36 +927,22 @@ bool damageItemSet(int item, float value) {
         ++s.refusedEdits;
         return false;
     }
-    const char* why = nullptr;
-    uint32_t*   record = playerRecord(why);
-    if (!record) return false;
     if (value < range.low) value = range.low;
     if (value > range.high) value = range.high;
 
     bool bend = item >= kItemToe && item < kItemFlag;
+    if (!bend)
+        value = static_cast<float>(static_cast<int>(value + 0.5f));
+    else if (std::fabs(value) < range.step * 0.01f)
+        value = 0.0f;  // a drag's rounding is not a bend
+    float now = 0.0f;
+    if (damageItemValue(item, now) && now == value) return false;
+
     if (bend) {
-        // A drag's rounding is not a bend.
-        if (std::fabs(value) < range.step * 0.01f) value = 0.0f;
-        float now = 0.0f;
-        if (damageItemValue(item, now) && now == value) return false;
         damageBendWrite(item - kItemToe, value);
-    } else if (item >= kItemFlag) {
-        FlagBits b = flagBits(item - kItemFlag);
-        bool     on = value >= 0.5f;
-        if (on == flagOf(record, item - kItemFlag)) return false;
-        if (!writeBits(record + b.word, b.read, on ? b.set : 0)) return false;
-        value = on ? 1.0f : 0.0f;
     } else {
-        int level = static_cast<int>(value + 0.5f);
-        value = static_cast<float>(level);
-        if (isTyre(item) && fieldOf(record, item) == kWheelOff) {
-            if (level == kWheelOff) return false;
-            damageWheelRefit(item - kDamageTyre, level);
-        } else {
-            Bits b = bitsOf(item);
-            if (!writeBits(record + b.word, b.mask << b.shift, static_cast<uint32_t>(level) << b.shift))
-                return false;
-        }
+        InterlockedExchange(&s.queued[item], static_cast<LONG>(value) + 1);
+        InterlockedExchange(&s.waiting, 1);
     }
     ++s.edits;
     s.lastEdit = item;
@@ -964,6 +996,8 @@ bool damageFormatStatus(char* out, size_t size) {
     unsigned applied = 0;
     unsigned dropped = 0;
     damagePhysicsCounts(applied, dropped);
+    applied += static_cast<unsigned>(InterlockedExchange(&s.applied, 0));
+    dropped += static_cast<unsigned>(InterlockedExchange(&s.dropped, 0));
     if (!s.worse && !s.better && !s.edits && !s.refusedEdits && !applied && !dropped) return false;
     char last[64] = "";
     if (s.edits && s.lastEdit == kItemCount)

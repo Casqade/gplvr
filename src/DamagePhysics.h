@@ -13,10 +13,10 @@
 // undamaged car before anything is offered: until every corner of a car with no suspension damage
 // reads zero, reading and editing are refused and the log says which value disagreed.
 //
-// EVERY WRITE HAPPENS ON THE SIM THREAD. The render thread leaves the value here, and damageSimTick
-// applies it from the bgSleep hook (TaskRate.cpp), between two steps of the sim. The tyre reset
-// behind a wheel refit runs a piece of the tyre model with globals of its own, so it must not run
-// beside a step.
+// EVERY WRITE HAPPENS ON THE SIM THREAD. The render thread leaves the value here, and
+// damagePhysicsSimTick applies it between two steps of the sim (damageSimTick, DamageOverlay.h).
+// The tyre reset behind a wheel refit runs a piece of the tyre model with globals of its own, so it
+// must not run beside a step.
 
 #include <cstdint>
 
@@ -33,9 +33,9 @@ enum DamageBend {
 };
 
 // Once a frame on the render thread while the player's record is readable, with the player's live
-// car, its damage record and whether all four suspension levels are zero. Resolves on first use
-// and checks the setup arithmetic until it has held once.
-void damagePhysicsSample(uintptr_t car, uint32_t* record, bool suspensionUndamaged);
+// car and whether all four suspension levels are zero. Resolves on first use and checks the setup
+// arithmetic until it has held once.
+void damagePhysicsSample(uintptr_t car, bool suspensionUndamaged);
 
 // Null when the bends can be read and written, else why not.
 const char* damageBendRefusal();
@@ -46,16 +46,14 @@ void damageBendWrite(int bend, float value);
 // Null when a lost wheel can be fitted now, else why not. The car has to be standing, at the speed
 // GPL's pit crew asks for: the tyre comes back where the hub is, which is on the ground.
 const char* damageRefitRefusal();
-// Fit `wheel` with a new tyre and leave its record at `level`, 0..2. What the pit crew does:
-// gpl_tyreReset, then the record.
-void damageWheelRefit(int wheel, int level);
-// The level a refit still waiting for the sim thread will leave, or -1.
-int damageWheelRefitPending(int wheel);
+// On the sim thread only: gpl_tyreReset, which the pit crew calls right before it clears the
+// wheel's state in the record (gpl_pitCrewWheelStep). False when the wheel cannot be fitted.
+bool damageNewTyre(int wheel);
 
-// From the bgSleep hook, on the sim thread.
-void damageSimTick();
+// On the sim thread: apply the bends that are waiting.
+void damagePhysicsSimTick();
 
-// How many edits the sim thread has applied and dropped since the last call.
+// How many bends the sim thread has applied and dropped since the last call.
 void damagePhysicsCounts(unsigned& applied, unsigned& dropped);
 
 }  // namespace gplvr

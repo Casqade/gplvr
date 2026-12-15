@@ -57,7 +57,7 @@ void taskRateBind(const ModuleImage* image = nullptr);
 // What taskGetRate() returns -- 36 stock, 60 under a frame-rate patch, 0 if unresolved.
 int taskRateSimHz();
 
-// True once bgSleep is redirected, which is also what runs damageSimTick (DamagePhysics.h) on the
+// True once bgSleep is redirected, which is also what runs damageSimTick (DamageOverlay.h) on the
 // sim thread.
 bool taskRateBgHooked();
 

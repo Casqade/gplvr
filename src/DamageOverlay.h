@@ -21,6 +21,10 @@
 // is off. The suspension level, brakes, fuel system and the clutch, radiator and gearbox flags are
 // read by the pit crew and the retirement word alone. The bends behind a suspension level -- toe,
 // camber, spring, damper -- are edited on their own, through DamagePhysics.h.
+//
+// WHERE AN EDIT HAPPENS. On the sim thread, between two steps. The menu runs on the render thread
+// and only leaves the value; damageSimTick applies it from the bgSleep hook, within a tick. Until
+// then damageItemValue answers with the value that is on its way.
 
 #include "GlInterop.h"
 
@@ -54,6 +58,9 @@ enum DamageFlag {
 // Once a frame, from the present hook on the render thread, before pribludaDrawHud: resolves on
 // first use, reads the player's record and updates the heat. Cheap when nothing changed.
 void damageOverlaySample();
+
+// From the bgSleep hook (TaskRate.cpp), on the sim thread: apply the edits that are waiting.
+void damageSimTick();
 
 // Flat mode: draw the table onto the finished frame, before the game presents, with the game's
 // GL context current. Placed and sized by flatDamageOverlayX, Y and Size. Inert in VR, with
@@ -100,8 +107,8 @@ bool damageItemValue(int item, float& value);
 void damageItemText(int item, char* out, size_t size);
 // Why the item cannot be changed now, or null when it can.
 const char* damageItemRefusal(int item);
-// Write `value`, clamped to the item's range. False when nothing changed or the edit was refused
-// (damageItemRefusal says why).
+// Ask for `value`, clamped to the item's range. False when it is already that or the edit was
+// refused (damageItemRefusal says why).
 bool damageItemSet(int item, float value);
 // A held stick: move by `amount`, a fraction of a step at a time. A whole-number item accumulates
 // it, and its first poll of a push steps one whole level at once, so a flick always moves it.
