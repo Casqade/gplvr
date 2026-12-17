@@ -12,6 +12,9 @@ namespace {
 
 constexpr float kHeightOfWidth = 0.25f;  // the glass's height, of its width
 constexpr float kRimMetres = 0.004f;
+// The picture is this many glasses tall, the glass showing its middle: 2:1, the shape of the rear
+// view GPL renders into mirror.mip, so the car's glasses show it undistorted.
+constexpr float kPictureTall = 2.0f;
 
 // GPL's eye is averaged over at most this many frames, about half a minute, and the mean starts
 // again when the eye is this far from it: the sway is a few centimetres.
@@ -69,8 +72,8 @@ struct State {
     HGLRC       context = nullptr;
     GLuint      framebuffer = 0;
     Slot        slot[2];
-    int         darkBitmap = 0;  // mirror.mip's bitmap while it is black
-    int         darkRefusals = 3;
+    int         mipSlot = -1;  // whose picture mirror.mip holds, -1 for anything else
+    bool        mipRefusalSaid = false;
     int         pictureReports = 12;
     int         errorChecks = 0;
     int         errorReports = 6;
@@ -124,6 +127,7 @@ bool ensure(State& s) {
         // The names belong to the context that made them.
         s.context = context;
         s.framebuffer = 0;
+        s.mipSlot = -1;
         for (Slot& slot : s.slot) slot = Slot{};
     }
     if (!s.framebuffer) s.gl.genFramebuffers(1, &s.framebuffer);
@@ -162,7 +166,9 @@ bool sizeSlot(State& s, int index, int width, int height) {
 }
 
 void drawQuad(const GlFunctions& gl, const float corner[4][4]) {
-    static const float kUv[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+    constexpr float    kLow = 0.5f - 0.5f / kPictureTall;
+    constexpr float    kHigh = 0.5f + 0.5f / kPictureTall;
+    static const float kUv[4][2] = {{0.0f, kLow}, {1.0f, kLow}, {1.0f, kHigh}, {0.0f, kHigh}};
     gl.begin(GL_QUADS);
     for (int i = 0; i < 4; ++i) {
         gl.texCoord2f(kUv[i][0], kUv[i][1]);
@@ -242,7 +248,7 @@ bool virtualMirrorView(const VirtualMirror& mirror, const MirrorAim& aim, const 
     cross(p.up, p.forward, left);
     if (!normalise(left)) return false;
     const float* axis[2] = {left, p.up};
-    float        half[2] = {glass.halfWidth, glass.halfHeight};
+    float        half[2] = {glass.halfWidth, glass.halfHeight * kPictureTall};
     float        s = aim.fovScale;
     float        fov[2];
     float        centre[2];
@@ -276,7 +282,7 @@ void virtualMirrorPictureSize(const MirrorAim& aim, float focal, int maxWidth, i
     if (width < kPictureMinWidth) width = kPictureMinWidth;
     if (width > kPictureMaxWidth) width = kPictureMaxWidth;
     if (width > maxWidth) width = maxWidth;
-    height = static_cast<int>(static_cast<float>(width) * kHeightOfWidth + 0.5f);
+    height = static_cast<int>(static_cast<float>(width) * kHeightOfWidth * kPictureTall + 0.5f);
     if (height > maxHeight) height = maxHeight;
 }
 
@@ -326,22 +332,27 @@ void virtualMirrorCapture(int slot, int width, int height) {
     }
     s.slot[slot].held = true;
     s.slot[slot].at = GetTickCount64();
+    if (s.mipSlot == slot) s.mipSlot = -1;  // mirror.mip has this slot's picture before this one
 }
 
-void virtualMirrorDarken(int mipBitmap) {
+bool virtualMirrorInCar(int slot) { return g_state.mipSlot == slot; }
+
+void virtualMirrorShowInCar(int slot) {
     State& s = g_state;
-    if (s.darkBitmap == mipBitmap || s.darkRefusals <= 0) return;
-    if (mirrorCacheBlackout()) {
-        s.darkBitmap = mipBitmap;
+    if (slot < 0 || slot > 1 || s.mipSlot == slot || !ensure(s) || !s.slot[slot].held) return;
+    const Slot& from = s.slot[slot];
+    if (mirrorCacheFill(from.texture, from.width, from.height)) {
+        s.mipSlot = slot;
         return;
     }
-    if (--s.darkRefusals == 0)
-        logf("virtual mirror: mirror.mip could not be cleared, so the car's own mirrors keep "
-             "their last reflection");
+    if (s.mipRefusalSaid) return;
+    s.mipRefusalSaid = true;
+    logf("virtual mirror: its picture could not be copied into mirror.mip (the mirror: line above "
+         "says why, if it was refused for good), so the car's own mirrors keep what they had");
 }
 
 void virtualMirrorNoteWrite(int bitmap) {
-    if (bitmap && bitmap == g_state.darkBitmap) g_state.darkBitmap = 0;
+    if (g_state.mipSlot >= 0 && bitmap == mirrorCacheBitmap()) g_state.mipSlot = -1;
 }
 
 bool virtualMirrorHeld(int slot) {
@@ -405,7 +416,7 @@ void virtualMirrorDraw(int slot, const int viewport[4], const float corner[4][4]
 void virtualMirrorRelease() {
     g_state.slot[0].held = false;
     g_state.slot[1].held = false;
-    g_state.darkBitmap = 0;
+    g_state.mipSlot = -1;
 }
 
 }  // namespace gplvr

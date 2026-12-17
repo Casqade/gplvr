@@ -157,7 +157,7 @@ void housedGlass(int glass, const float pivot[3], const float newell[3], const f
 }  // namespace
 
 void cockpitGlassTurn(uintptr_t node, baked::CarVertex* corners, uint32_t count) {
-    // The virtual mirror leaves the car's glasses black where the model has them.
+    // With the virtual mirror the car's glasses show its picture as the model has them.
     if (!mirrorExact() || mirrorVirtual() || count < 3) return;
     int   glass = -1;
     float centre[3], normal[3], polyMean[3];

@@ -170,7 +170,7 @@ For that reason and to provide more personalised car setups, GPLVR has a mirror 
 
 If reflections look wrong in every mode, set Mirrors mode to `Vanilla` (VR Menu -> Performance). Mirrors will be rendered the same way GPL draws them, so they won't have any depth and they won't respond to head movement.
 
-If you can't get the car mirrors right at all, or just prefer a single mirror like in a road car, turn on the virtual mirror (VR Menu -> Cockpit -> Virtual mirror). It's drawn in front of you on top of the cockpit, and the car mirrors turn black. Mirror Setup then lets you aim, move and resize it for each car.
+If you can't get the car mirrors right at all, or just prefer a single mirror like in a road car, turn on the virtual mirror (VR Menu -> Cockpit -> Virtual mirror). It's drawn in front of you on top of the cockpit, and the car mirrors show the same picture. Mirror Setup then lets you aim, move and resize it for each car.
 
 
 ## Patches for GPL and GEM+ bugs

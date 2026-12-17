@@ -95,10 +95,10 @@ struct Options {
     // sceneRender whose main pass is skipped. VR only.
     int mirrorMode = kMirrorPerGlass;
 
-    // One mirror of gplvr's own in front of the driver instead of the car's (VirtualMirror.h),
-    // drawn over the cockpit; the car's glasses are black meanwhile. mirrorMode says how it is
-    // rendered: from each eye (2, and 1, the same with one glass), once from the head centre (0),
-    // or as GPL's own mirror camera sees it (-1). Its place, size and aim are per car, in
+    // One mirror of gplvr's own in front of the driver (VirtualMirror.h), drawn over the cockpit;
+    // the car's glasses show its picture instead of reflections of their own. mirrorMode says how
+    // it is rendered: from each eye (2, and 1, the same with one glass), once from the head centre
+    // (0), or as GPL's own mirror camera sees it (-1). Its place, size and aim are per car, in
     // gplvr_mirrors.ini. "Virtual mirror" in the VR menu. VR only.
     bool vrVirtualMirror = false;
 

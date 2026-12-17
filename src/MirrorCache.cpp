@@ -342,6 +342,16 @@ bool mirrorCacheBlackout() {
     return complete;
 }
 
+int mirrorCacheBitmap() { return g_state.bitmapHandle; }
+
+bool mirrorCacheFill(unsigned from, int width, int height) {
+    State& s = g_state;
+    if (!from || width < 1 || height < 1 || !ensure(s)) return false;
+    int whole[4] = {0, 0, width, height};
+    s.held[0] = s.held[1] = false;
+    return copyTexture(s, from, s.mirror, whole);
+}
+
 bool mirrorCacheStretchCorner(int width, int height) {
     State& s = g_state;
     if (width < 1 || height < 1 || (width >= s.width && height >= s.height)) return false;

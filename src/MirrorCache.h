@@ -54,6 +54,13 @@ bool mirrorCacheRestore(int eye);
 // off, from wherever holds the GL context.
 bool mirrorCacheBlackout();
 
+// The bitmap handle mirrorCacheNoteTexture was last given, 0 for none.
+int mirrorCacheBitmap();
+
+// Stretches the whole of the `width` x `height` GL texture `from` over mirror.mip, and forgets both
+// saved copies. For the virtual mirror's picture (VirtualMirror.h). False when it cannot.
+bool mirrorCacheFill(unsigned from, int width, int height);
+
 // After a copy-out of a `width` x `height` block at (0, 0), smaller than mirror.mip: stretches
 // that block over the whole texture, and forgets both saved copies. For the race lobby's TV feed
 // (MirrorTarget.h). False when the block already covers it or the blit cannot be made.

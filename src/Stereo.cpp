@@ -186,7 +186,7 @@ struct State {
     bool vanillaApplied = false;
 
     // The virtual mirror is in force (vrVirtualMirror, VirtualMirror.h): pane 0 is its picture and
-    // the only one, the car's UVs are the authored ones and mirror.mip is black.
+    // the only one, the car's UVs are the authored ones and mirror.mip holds the same picture.
     bool virtualView = false;
     bool virtualModeRefusedSaid = false;
 
@@ -1786,8 +1786,8 @@ void aimExact(SceneParams* params, const MirrorStock& stock, const PaneFrame& fr
     aim.nearZ = nearZ > g_state.paneNear ? nearZ : g_state.paneNear;
 }
 
-// aimPane for the virtual mirror. mirrorMode kMirrorVanilla keeps GPL's own mirror camera, whose
-// 40 degrees go across the picture: square pixels cut it to the glass's height.
+// aimPane for the virtual mirror. mirrorMode kMirrorVanilla keeps GPL's own mirror camera: 40
+// degrees across the 2:1 picture with square pixels, the view GPL gives the car's glasses.
 void aimVirtual(SceneParams* params, const MirrorStock& stock, const PaneFrame& frame,
                 const float eye[3], void* camera, PaneAim& aim) {
     if (mirrorVanilla()) {
@@ -2232,8 +2232,8 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
             // The viewed car, for its preset; its glasses stay as authored.
             viewedCarDerive();
             panes = virtualPlaced && ensureVirtualPane(savedMirror);
-            reportPanes(panes ? "the virtual mirror renders its own reflection; the car's own "
-                                "mirrors are black"
+            reportPanes(panes ? "the virtual mirror renders its own reflection, and the car's own "
+                                "mirrors show the same picture"
                               : "the virtual mirror's camera is not built -- GPL's own mirror");
         } else if (mirrorVanilla()) {
             useGplMirror(true);
@@ -2439,6 +2439,17 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
             if (g_state.sharedView) {
                 bool any = false;
                 for (int i = 0; i < mirrorUvCount() && !any; ++i)
+                    any = paneInView(paneFrame, g_surfaceGlass[i], eye, orientation,
+                                     vr[pass].coverFov);
+                paneSeen[pass][0] = any;
+                continue;
+            }
+            // So is the virtual mirror's, which the car's glasses show too. A car whose glasses were
+            // not derived may show it anywhere.
+            if (g_state.virtualView) {
+                bool any = !g_derivedActive || paneInView(paneFrame, g_virtualGlass, eye,
+                                                          orientation, vr[pass].coverFov);
+                for (int i = 0; i < g_derivedSet.count && i < kMaxMirrorSurfaces && !any; ++i)
                     any = paneInView(paneFrame, g_surfaceGlass[i], eye, orientation,
                                      vr[pass].coverFov);
                 paneSeen[pass][0] = any;
@@ -2653,6 +2664,16 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
         if (cacheEyes && !mirrorThisPass) {
             rasterFlushPending();
             mirrorCacheRestore(pass);
+        }
+        // The same for the virtual mirror's picture, which the car's glasses show: a pass that
+        // renders no mirror draws the car with its own eye's last one. Not placed with the mirrors
+        // turned off, when mirror.mip stays black.
+        if (virtualPlaced && g_state.virtualView && !params->mirrorCamera) {
+            int slot = mirrorFromEachEye() ? pass : 0;
+            if (!virtualMirrorInCar(slot)) {
+                rasterFlushPending();
+                virtualMirrorShowInCar(slot);
+            }
         }
 
         original(params);

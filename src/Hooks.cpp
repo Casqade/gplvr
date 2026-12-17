@@ -2552,7 +2552,7 @@ void loadOptions(const char* fileName) {
         GetPrivateProfileIntA("gplvr", "vrVirtualMirror", 0, path) != 0;
     logf("options: vrVirtualMirror=%d (%s)", g_options.vrVirtualMirror ? 1 : 0,
          g_options.vrVirtualMirror
-             ? "VR: one mirror of gplvr's own over the cockpit, the car's own are black"
+             ? "VR: one mirror of gplvr's own over the cockpit, the car's own show its picture"
              : "the car's own mirrors");
     g_options.mirrorPlayerCar =
         GetPrivateProfileIntA("gplvr", "mirrorPlayerCar", 1, path) != 0 ? 1 : 0;

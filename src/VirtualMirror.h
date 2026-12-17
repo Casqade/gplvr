@@ -6,8 +6,13 @@
 // It is a flat glass fixed in the car, so it has none of what makes a car's own mirrors hard:
 // no housing, no authored UVs, no orientation to find per model. Its reflection is rendered the
 // way a pane is (Stereo.cpp), from each eye, so it has depth; the picture goes into a texture of
-// its own instead of mirror.mip; and the glass is drawn over the finished eye with no depth test.
-// The car's glasses sample mirror.mip as ever, which is filled with black meanwhile.
+// its own; and the glass is drawn over the finished eye with no depth test.
+//
+// THE CAR'S OWN GLASSES SHOW THE SAME PICTURE. It is copied over the whole of mirror.mip before
+// each eye draws the car, and the glasses read their parts of it through the UVs they were authored
+// with, as they read GPL's one rear view: a picture on the glass, not that glass's reflection. GPL
+// renders that view 2:1, twice as tall as this mirror, so the picture is too, and the virtual
+// mirror shows its middle. Its aim and zoom are the virtual mirror's.
 //
 // WHERE IT HANGS. MirrorAim::ahead, up and right, metres along the car's axes from the driver's
 // seated eye: GPL's cockpit eye, which differs per car, plus the car's camera position
@@ -37,7 +42,7 @@ struct VirtualMirror {
     float       eye[3];       // the seated eye it is placed and aimed from
     MirrorGlass glass;
     // The glass as it is drawn, turned by the aim, and the dark rim around it. The corners run
-    // from the picture's bottom left: (0,0), (1,0), (1,1), (0,1) in its texture.
+    // from its picture's bottom left: bottom right, top right, top left.
     float corner[4][3];
     float rim[4][3];
 };
@@ -51,8 +56,8 @@ void virtualMirrorForgetSeat();
 // False before the first virtualMirrorSeat, or when the aim turns the glass edge on.
 bool virtualMirrorPlace(const float cameraOffset[3], const MirrorAim& aim, VirtualMirror& out);
 
-// The reflection `eye` sees in it: mirrorGlassView's camera and plane, with the exact field
-// above. False when there is none.
+// The reflection `eye` sees in it: mirrorGlassView's camera and plane, with the exact field above
+// for the whole picture, taller than the glass. False when there is none.
 bool virtualMirrorView(const VirtualMirror& mirror, const MirrorAim& aim, const float eye[3],
                        MirrorGlassView& out);
 
@@ -65,9 +70,13 @@ void virtualMirrorPictureSize(const MirrorAim& aim, float focal, int maxWidth, i
 // picture at the top left of the framebuffer bound now goes into slot `slot`'s texture. Roglv2's
 // queued polygons must have been flushed.
 void virtualMirrorCapture(int slot, int width, int height);
-// Fills mirror.mip, whose bitmap `mipBitmap` is, with black once, for the car's own glasses.
-void virtualMirrorDarken(int mipBitmap);
-// Every other bitmapDraw's destination: a write to mirror.mip ends its blackness.
+// Whether mirror.mip holds slot `slot`'s latest picture.
+bool virtualMirrorInCar(int slot);
+// Puts slot `slot`'s picture into mirror.mip for the car's own glasses; nothing when it is there
+// already or the slot has none. Roglv2's queued polygons must have been flushed: they may still
+// sample the picture it replaces.
+void virtualMirrorShowInCar(int slot);
+// Every other bitmapDraw's destination: a write to mirror.mip replaces the picture there.
 void virtualMirrorNoteWrite(int bitmap);
 
 // Whether slot `slot` holds a picture from the last couple of seconds.

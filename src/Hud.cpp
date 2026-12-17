@@ -521,15 +521,16 @@ int __cdecl bitmapDrawThunk(int source, int x, int y, int dest) {
 
     if (!g_bitmapDrawOriginal) return 0;
 
-    // The virtual mirror's picture is kept apart from mirror.mip, which is black for the car's own
-    // glasses meanwhile. gpl_sceneRender drops what bitmapDraw returns (0x487C58).
+    // The virtual mirror's picture goes into a texture of its own, and from there over the whole of
+    // mirror.mip for the car's own glasses, which this pass draws next. gpl_sceneRender drops what
+    // bitmapDraw returns (0x487C58).
     int eye = 0;
     int pictureWidth = 0;
     int pictureHeight = 0;
     if (mirrorCopy && stereoVirtualMirrorCopy(dest, eye, pictureWidth, pictureHeight)) {
         rasterFlushPending();
         virtualMirrorCapture(eye, pictureWidth, pictureHeight);
-        virtualMirrorDarken(source);
+        virtualMirrorShowInCar(eye);
         return 0;
     }
     virtualMirrorNoteWrite(source);
