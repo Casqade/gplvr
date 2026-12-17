@@ -11,6 +11,7 @@
 #include "RenderTarget.h"
 #include "ReplayPanel.h"
 #include "Stereo.h"
+#include "VirtualMirror.h"
 #include "Window.h"
 #include "fast_text/FastText.h"
 
@@ -519,6 +520,19 @@ int __cdecl bitmapDrawThunk(int source, int x, int y, int dest) {
     bool mirrorCopy = stereoMirrorCopy(source, dest, x, y);
 
     if (!g_bitmapDrawOriginal) return 0;
+
+    // The virtual mirror's picture is kept apart from mirror.mip, which is black for the car's own
+    // glasses meanwhile. gpl_sceneRender drops what bitmapDraw returns (0x487C58).
+    int eye = 0;
+    int pictureWidth = 0;
+    int pictureHeight = 0;
+    if (mirrorCopy && stereoVirtualMirrorCopy(dest, eye, pictureWidth, pictureHeight)) {
+        rasterFlushPending();
+        virtualMirrorCapture(eye, pictureWidth, pictureHeight);
+        virtualMirrorDarken(source);
+        return 0;
+    }
+    virtualMirrorNoteWrite(source);
 
     // The race lobby's TV feed copies a block smaller than mirror.mip, which is then stretched
     // over all of it (MirrorTarget.h).

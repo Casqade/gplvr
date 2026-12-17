@@ -86,6 +86,15 @@ float* mirrorField(MirrorAim& aim, TweakAxis axis) {
         case TweakAxis::Pitch: return &aim.pitch;
         case TweakAxis::Fov: return &aim.fovScale;
         case TweakAxis::CarOffset: return &aim.carOffset;
+        default: break;
+    }
+    // Only the virtual mirror has a place of its own.
+    if (!mirrorConfigVirtual()) return nullptr;
+    switch (axis) {
+        case TweakAxis::X: return &aim.right;
+        case TweakAxis::Y: return &aim.up;
+        case TweakAxis::Depth: return &aim.ahead;
+        case TweakAxis::Size: return &aim.width;
         default: return nullptr;
     }
 }
@@ -114,8 +123,26 @@ bool mirrorAxisSet(MirrorAim& aim, TweakAxis axis, float value) {
     return true;
 }
 
-// Mirror setup's page: kMirrorPageAim or kMirrorPageCar.
+// Mirror setup's page as last picked; mirrorPage() is the one in force, since the mirrors being
+// set up can change under it.
 int32_t g_mirrorPage = kMirrorPageAim;
+
+int32_t mirrorPage() {
+    if (!mirrorConfigVirtual())
+        return g_mirrorPage == kMirrorPagePlace ? kMirrorPageAim : g_mirrorPage;
+    return mirrorVanilla() ? kMirrorPagePlace : g_mirrorPage;
+}
+
+int32_t mirrorNextPage() {
+    if (!mirrorConfigVirtual())
+        return mirrorPage() == kMirrorPageAim ? kMirrorPageCar : kMirrorPageAim;
+    if (mirrorVanilla()) return kMirrorPagePlace;
+    switch (g_mirrorPage) {
+        case kMirrorPageAim: return kMirrorPagePlace;
+        case kMirrorPagePlace: return kMirrorPageCar;
+        default: return kMirrorPageAim;
+    }
+}
 
 // The axis of one glass. For "all" there is no single value to report, so it answers for the
 // first glass, which is what a slider would have to show anyway.
@@ -127,8 +154,10 @@ TweakRange mirrorRange(TweakAxis axis, int32_t index) {
     MirrorAim aim = mirrorAimFor(glass);
     float     current = 0.0f;
     if (!mirrorAxisValue(aim, axis, current)) return range;
+    MirrorAim fallback = mirrorAimDefault(mirrorConfigGlassName(glass));
     range.exists = true;
     range.current = current;
+    mirrorAxisValue(fallback, axis, range.defaultValue);
     switch (axis) {
         case TweakAxis::Yaw:
         case TweakAxis::Pitch:
@@ -137,7 +166,6 @@ TweakRange mirrorRange(TweakAxis axis, int32_t index) {
             range.maximum = 45.0f;
             range.rate = g_options.vrMirrorTweakAngleSpeed;
             range.step = 1.0f;
-            range.defaultValue = 0.0f;
             range.unit = "deg";
             break;
         case TweakAxis::Fov:
@@ -145,7 +173,6 @@ TweakRange mirrorRange(TweakAxis axis, int32_t index) {
             range.maximum = 6.0f;
             range.rate = g_options.vrMirrorTweakFovSpeed;  // octaves per second
             range.step = 0.125f;                           // of an octave
-            range.defaultValue = 1.0f;
             range.multiplicative = true;
             range.unit = "x";
             break;
@@ -154,14 +181,34 @@ TweakRange mirrorRange(TweakAxis axis, int32_t index) {
             range.maximum = kMaxMirrorCarOffset;
             range.rate = 0.10f;  // metres per second at full deflection
             range.step = 0.01f;
-            range.defaultValue = 0.0f;
             range.unit = "m";
             break;
         case TweakAxis::CarShown:
             range.minimum = 0.0f;
             range.maximum = 1.0f;
             range.step = 1.0f;
-            range.defaultValue = 1.0f;
+            break;
+        case TweakAxis::X:
+        case TweakAxis::Y:
+            range.minimum = -kVirtualMirrorMaxSide;
+            range.maximum = kVirtualMirrorMaxSide;
+            range.rate = 0.20f;
+            range.step = 0.01f;
+            range.unit = "m";
+            break;
+        case TweakAxis::Depth:
+            range.minimum = kVirtualMirrorMinAhead;
+            range.maximum = kVirtualMirrorMaxAhead;
+            range.rate = 0.30f;
+            range.step = 0.02f;
+            range.unit = "m";
+            break;
+        case TweakAxis::Size:
+            range.minimum = kVirtualMirrorMinWidth;
+            range.maximum = kVirtualMirrorMaxWidth;
+            range.rate = 0.15f;
+            range.step = 0.01f;
+            range.unit = "m";
             break;
         default:
             break;
@@ -176,7 +223,9 @@ bool applyMirror(const TweakCommand& command) {
         return true;
     }
     if (command.action == TweakAction::Toggle && command.axis == TweakAxis::Page) {
-        g_mirrorPage = g_mirrorPage == kMirrorPageAim ? kMirrorPageCar : kMirrorPageAim;
+        int32_t next = mirrorNextPage();
+        if (next == mirrorPage()) return false;
+        g_mirrorPage = next;
         logf("mirror: setup now %s", tweakPageName(TweakTarget::Mirror));
         clearRefusal();
         return true;
@@ -186,7 +235,7 @@ bool applyMirror(const TweakCommand& command) {
 
     int glasses = mirrorConfigGlassCount();
     if (glasses < 1)
-        return refuse(mirrorVanilla()
+        return refuse(mirrorVanilla() && !mirrorVirtual()
                           ? "Vanilla mirrors are GPL's own and cannot be aimed -- pick another "
                             "Mirrors mode"
                           : "no glasses have been laid out for this car -- its mirrors were not "
@@ -195,6 +244,8 @@ bool applyMirror(const TweakCommand& command) {
     if (command.action == TweakAction::Select ||
         command.action == TweakAction::SelectNext ||
         command.action == TweakAction::SelectPrevious) {
+        // The virtual mirror is the only one, so there is nothing to step to.
+        if (mirrorConfigVirtual()) return false;
         bool changed = false;
         if (command.action == TweakAction::Select) {
             if (command.index < -1 || command.index >= glasses)
@@ -239,12 +290,19 @@ bool applyMirror(const TweakCommand& command) {
 
     if (command.action == TweakAction::Reset) {
         bool            changed = false;
-        // The page's own values: the aim on the aim page, the car on the car page.
-        const TweakAxis aimAxes[] = {TweakAxis::Yaw, TweakAxis::Pitch, TweakAxis::Fov};
-        const TweakAxis carAxes[] = {TweakAxis::CarOffset, TweakAxis::CarShown};
-        bool            carPage = g_mirrorPage == kMirrorPageCar;
-        const TweakAxis* axes = carPage ? carAxes : aimAxes;
-        int              axisCount = carPage ? 2 : 3;
+        // The page's own values: the aim on the aim page, the car on the car page, the place and
+        // size on the virtual mirror's.
+        const TweakAxis  aimAxes[] = {TweakAxis::Yaw, TweakAxis::Pitch, TweakAxis::Fov};
+        const TweakAxis  carAxes[] = {TweakAxis::CarOffset, TweakAxis::CarShown};
+        const TweakAxis  placeAxes[] = {TweakAxis::X, TweakAxis::Y, TweakAxis::Depth,
+                                        TweakAxis::Size};
+        int32_t          page = mirrorPage();
+        const TweakAxis* axes = page == kMirrorPageCar     ? carAxes
+                                : page == kMirrorPagePlace ? placeAxes
+                                                           : aimAxes;
+        int              axisCount = page == kMirrorPageCar     ? 2
+                                     : page == kMirrorPagePlace ? 4
+                                                                : 3;
         for (int i = first; i <= last; ++i)
             for (int a = 0; a < axisCount; ++a) {
                 TweakAxis axis = axes[a];
@@ -774,16 +832,40 @@ const TweakBinding kMirrorBindings[] = {
     {TweakTarget::Mirror, TweakInputAxis::None, TweakInputButton::Trigger,
      TweakInputButton::None, TweakAxis::CarShown, TweakAction::Toggle, TweakMode::Absolute, 1.0f,
      "car page: trigger shows or leaves out your car in the selected mirror", kMirrorPageCar},
+    // The virtual mirror's place, worked as the HUD panel's is (kHudPanelBindings). A stick pushed
+    // off its axis while a button is held moves nothing sideways.
+    {TweakTarget::Mirror, TweakInputAxis::StickY, TweakInputButton::None,
+     TweakInputButton::Trigger, TweakAxis::Depth, TweakAction::None, TweakMode::Rate, 1.0f,
+     "place page, trigger held: stick forward pushes the virtual mirror away, back pulls it in",
+     kMirrorPagePlace},
+    {TweakTarget::Mirror, TweakInputAxis::StickX, TweakInputButton::None,
+     TweakInputButton::Trigger, TweakAxis::None, TweakAction::None, TweakMode::Rate, 0.0f,
+     "place page, trigger held: stick left and right does nothing", kMirrorPagePlace},
+    {TweakTarget::Mirror, TweakInputAxis::StickY, TweakInputButton::None,
+     TweakInputButton::Squeeze, TweakAxis::Size, TweakAction::None, TweakMode::Rate, 1.0f,
+     "place page, grip held: stick forward makes the virtual mirror bigger, back smaller",
+     kMirrorPagePlace},
+    {TweakTarget::Mirror, TweakInputAxis::StickX, TweakInputButton::None,
+     TweakInputButton::Squeeze, TweakAxis::None, TweakAction::None, TweakMode::Rate, 0.0f,
+     "place page, grip held: stick left and right does nothing", kMirrorPagePlace},
+    {TweakTarget::Mirror, TweakInputAxis::StickX, TweakInputButton::None,
+     TweakInputButton::None, TweakAxis::X, TweakAction::None, TweakMode::Rate, 1.0f,
+     "place page: stick left and right moves the virtual mirror", kMirrorPagePlace},
+    {TweakTarget::Mirror, TweakInputAxis::StickY, TweakInputButton::None,
+     TweakInputButton::None, TweakAxis::Y, TweakAction::None, TweakMode::Rate, 1.0f,
+     "place page: stick forward raises the virtual mirror, back lowers it", kMirrorPagePlace},
     {TweakTarget::Mirror, TweakInputAxis::None, TweakInputButton::StickClick,
      TweakInputButton::None, TweakAxis::None, TweakAction::Reset, TweakMode::Absolute, 1.0f,
      "stick click: the selected mirror (or all of them) back to straight and unzoomed, or on "
-     "the car page your car back in it, unmoved"},
+     "the car page your car back in it, unmoved, or on the place page the virtual mirror back "
+     "to its built-in place and size"},
     {TweakTarget::Mirror, TweakInputAxis::None, TweakInputButton::Primary,
      TweakInputButton::None, TweakAxis::None, TweakAction::SelectNext, TweakMode::Absolute,
      1.0f, "A or X: next mirror -- all of them together, then each one in turn"},
     {TweakTarget::Mirror, TweakInputAxis::None, TweakInputButton::Secondary,
      TweakInputButton::None, TweakAxis::Page, TweakAction::Toggle, TweakMode::Absolute, 1.0f,
-     "B or Y: switch between aiming the mirror and placing your car in it"},
+     "B or Y: switch between aiming the mirror, placing the virtual mirror, and placing your car "
+     "in it"},
 };
 
 const TweakBinding kHudElementBindings[] = {
@@ -918,12 +1000,16 @@ const char* tweakAxisName(TweakAxis axis) {
 }
 
 int32_t tweakPage(TweakTarget target) {
-    return target == TweakTarget::Mirror ? g_mirrorPage : 0;
+    return target == TweakTarget::Mirror ? mirrorPage() : 0;
 }
 
 const char* tweakPageName(TweakTarget target) {
     if (target != TweakTarget::Mirror) return "";
-    return g_mirrorPage == kMirrorPageCar ? "your car in the mirror" : "the mirror's aim";
+    switch (mirrorPage()) {
+        case kMirrorPageCar: return "your car in the mirror";
+        case kMirrorPagePlace: return "the virtual mirror's place and size";
+        default: return "the mirror's aim";
+    }
 }
 
 void tweakModeEntered(TweakTarget target) {

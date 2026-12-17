@@ -17,14 +17,14 @@ Grand Prix Legends is a racing simulator developed by Papyrus Design Group and p
 
 - VR mod itself
 - In-game configurable Pribluda layout
-- Tweakable mirrors (fov & orientation)
+- Tweakable mirrors (fov & orientation), or a single virtual mirror in place of them
 - Horizon Lock as an accessibility feature if you have motion sickness when driving in VR
 
 Despite its name and original intent, GPLVR offers additional features available in non-VR mode as well:
 - `Borderless fullscreen`: GPL won't mess with your display resolution settings or prevent ALT-tabbing. Optional widescreen & letterbox fixes come as part of it
 - `Frame interpolation`: Render GPL at any frame rate, limited only by your hardware. You won't have to experience choppy 36 fps ever again
 - [`Custom renderer`](#performance): Utilize your GPU better to allow higher frame rate
-- [`Mouse look`](config/gplvr.ini#L113): Look around the cockpit with your mouse
+- [`Mouse look`](config/gplvr.ini#L145): Look around the cockpit with your mouse
 - Skip credits and close the game faster with Alt+F4 or by closing its window
 - A proper 144 FPS patch with working AI
 
@@ -169,6 +169,8 @@ This approach doesn't work in VR, so GPLVR renders individual mirror reflections
 For that reason and to provide more personalised car setups, GPLVR has a mirror tweaking mode (VR Menu -> Cockpit -> Mirror Setup) where you can adjust mirror orientation and magnification. GPLVR offers ready-to-use mirror configurations for GPL Beta and GPL 2020 Demo distributions, but if you use a different mod or a car model, expect to spend some time adjusting mirrors the first time you enter a car. **The same mode exists for Pribluda panel**.
 
 If reflections look wrong in every mode, set Mirrors mode to `Vanilla` (VR Menu -> Performance). Mirrors will be rendered the same way GPL draws them, so they won't have any depth and they won't respond to head movement.
+
+If you can't get the car mirrors right at all, or just prefer a single mirror like in a road car, turn on the virtual mirror (VR Menu -> Cockpit -> Virtual mirror). It's drawn in front of you on top of the cockpit, and the car mirrors turn black. Mirror Setup then lets you aim, move and resize it for each car.
 
 
 ## Patches for GPL and GEM+ bugs

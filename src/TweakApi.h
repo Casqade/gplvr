@@ -71,10 +71,10 @@ enum class TweakAxis : int32_t {
     Yaw,    // Mirror, degrees
     Pitch,  // Mirror, degrees
     Fov,    // Mirror, a multiplier on the 40-degree pane, so a MULTIPLICATIVE axis
-    X,      // HudElement / HudPanel / Camera (right)
-    Y,      // HudElement / HudPanel / Camera (up, forward)
-    Depth,  // HudPanel, metres ahead
-    Size,   // HudPanel width in metres; HudElement: the damage table's text size when that is
+    X,      // HudElement / HudPanel / Camera (right); the virtual mirror, metres right
+    Y,      // HudElement / HudPanel / Camera (up, forward); the virtual mirror, metres up
+    Depth,  // HudPanel and the virtual mirror, metres ahead
+    Size,   // HudPanel and virtual mirror width in metres; HudElement: the damage table's text size when that is
             // the element, the dash's width as a fraction for every other
     Show,   // 0 or 1, expressed as an axis so one setter covers it
     CarOffset,  // Mirror, metres: the viewed car moved along its forward axis in the glass
@@ -224,10 +224,13 @@ struct TweakBinding {
 
 constexpr int32_t kTweakAnyPage = -1;
 
-// Mirror setup's pages: aiming the glass, and the viewed car in it (MirrorAim::carOffset and
-// carReflection). Every other target has one page, 0.
+// Mirror setup's pages: aiming the glass, the viewed car in it (MirrorAim::carOffset and
+// carReflection), and, for the virtual mirror alone, where it hangs and its size. The virtual
+// mirror of mirrorMode -1 shows GPL's own view, which has no aim and no car, so it has the last
+// page only. Every other target has one page, 0.
 constexpr int32_t kMirrorPageAim = 0;
 constexpr int32_t kMirrorPageCar = 1;
+constexpr int32_t kMirrorPagePlace = 2;
 int32_t     tweakPage(TweakTarget target);
 const char* tweakPageName(TweakTarget target);
 // A tweak mode's session starting: it opens on its first page (Mirror setup on the aim, not

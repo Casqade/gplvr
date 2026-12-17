@@ -2548,6 +2548,12 @@ void loadOptions(const char* fileName) {
     if (g_options.mirrorMode < kMirrorVanilla ||
         g_options.mirrorMode > kMirrorPerGlass)
         g_options.mirrorMode = kMirrorPerGlass;
+    g_options.vrVirtualMirror =
+        GetPrivateProfileIntA("gplvr", "vrVirtualMirror", 0, path) != 0;
+    logf("options: vrVirtualMirror=%d (%s)", g_options.vrVirtualMirror ? 1 : 0,
+         g_options.vrVirtualMirror
+             ? "VR: one mirror of gplvr's own over the cockpit, the car's own are black"
+             : "the car's own mirrors");
     g_options.mirrorPlayerCar =
         GetPrivateProfileIntA("gplvr", "mirrorPlayerCar", 1, path) != 0 ? 1 : 0;
     logf("options: mirrorPlayerCar=%d (mirrorMode 2: %s)", g_options.mirrorPlayerCar,

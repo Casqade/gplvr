@@ -25,6 +25,7 @@
 #include "ReplayPanel.h"
 #include "SegmentSearch.h"
 #include "StereoEuler.h"
+#include "VirtualMirror.h"
 #include "VrCamera.h"
 
 #include <windows.h>
@@ -183,6 +184,11 @@ struct State {
     // mirrorMode kMirrorVanilla has put the car's authored UVs back and dropped the panes. Cleared
     // when another mode is chosen, which derives the viewed car's glasses again.
     bool vanillaApplied = false;
+
+    // The virtual mirror is in force (vrVirtualMirror, VirtualMirror.h): pane 0 is its picture and
+    // the only one, the car's UVs are the authored ones and mirror.mip is black.
+    bool virtualView = false;
+    bool virtualModeRefusedSaid = false;
 
     // Set around the mirror-only sceneRender.
     bool mirrorOnly = false;
@@ -525,10 +531,11 @@ int planePanes(int mipWidth, int mipHeight, MirrorTextureRect rect[kMaxMirrorSur
 }
 
 void publishPaneGlasses();
+bool buildPanes(void* mirrorCamera, const MirrorTextureRect rect[], int count, int mipWidth,
+                int mipHeight);
 
-// Builds the pane cameras from the live mirror camera, whose surface is GPL's
-// mipWidth x mipHeight instance for this frame. Cheap after the first frame: it only rebuilds
-// when the source surface, the mirror's size, or the set of rects changes.
+// The car's panes, each in its region of mirror.mip. The live mirror camera's surface is GPL's
+// mipWidth x mipHeight instance for this frame.
 bool ensurePanes(void* mirrorCamera) {
     State& s = g_state;
     if (s.panesGaveUp || !s.sourceSurface) return false;
@@ -549,7 +556,29 @@ bool ensurePanes(void* mirrorCamera) {
         releasePanes();
         return false;
     }
+    return buildPanes(mirrorCamera, rect, count, mipWidth, mipHeight);
+}
 
+// The virtual mirror's one pane, sized for the picture it needs rather than for mirror.mip.
+bool ensureVirtualPane(void* mirrorCamera) {
+    State& s = g_state;
+    if (s.panesGaveUp || !s.sourceSurface || !s.geometryValid) return false;
+    float halfAngle = s.eyeFov * 0.5f;
+    if (!(halfAngle > 0.0f) || halfAngle >= 1.5f) return false;
+    float focal = static_cast<float>(s.eyeRect[0][2]) * 0.5f / std::tan(halfAngle);
+    // The mirror's framebuffer is as tall as the frame and needs two rows to spare
+    // (MirrorTarget.cpp).
+    MirrorTextureRect rect = {};
+    virtualMirrorPictureSize(mirrorConfigVirtualAim(), focal, s.sourceWidth - 2,
+                             s.sourceHeight - 2, rect.w, rect.h);
+    return buildPanes(mirrorCamera, &rect, 1, rect.w, rect.h);
+}
+
+// Builds the pane cameras from the live mirror camera. Cheap after the first frame: it only
+// rebuilds when the source surface, the texture's size, or the set of rects changes.
+bool buildPanes(void* mirrorCamera, const MirrorTextureRect rect[], int count, int mipWidth,
+                int mipHeight) {
+    State& s = g_state;
     bool same = s.paneCount == count && s.paneSource == s.sourceSurface &&
                 s.paneMipWidth == mipWidth && s.paneMipHeight == mipHeight;
     for (int i = 0; same && i < count; ++i)
@@ -619,8 +648,10 @@ bool ensurePanes(void* mirrorCamera) {
     publishPaneGlasses();
     if (s.paneBuildReports > 0) {
         --s.paneBuildReports;
-        logf("mirror: %d pane camera%s built on surface %p -- mirror.mip is %dx%d, near %.4f",
-             count, count == 1 ? "" : "s", s.sourceSurface, mipWidth, mipHeight, nearZ);
+        logf("mirror: %d pane camera%s built on surface %p -- %s is %dx%d, near %.4f", count,
+             count == 1 ? "" : "s", s.sourceSurface,
+             s.virtualView ? "the virtual mirror's picture" : "mirror.mip", mipWidth, mipHeight,
+             nearZ);
     }
     return true;
 }
@@ -1031,6 +1062,9 @@ struct PaneGeometry {
 };
 // One per derived surface: one pane each, in its own region.
 PaneGeometry g_surfaceGlass[kMaxMirrorSurfaces];
+// The virtual mirror as this frame places it, and the same glass for the code the panes share.
+VirtualMirror g_virtualMirror;
+PaneGeometry  g_virtualGlass;
 
 void buildDerivedGlasses() {
     for (int i = 0; i < g_derivedSet.count && i < kMaxMirrorSurfaces; ++i) {
@@ -1047,6 +1081,7 @@ void buildDerivedGlasses() {
 }
 
 const PaneGeometry& paneGlass(int pane) {
+    if (g_state.virtualView) return g_virtualGlass;
     return g_surfaceGlass[pane >= 0 && pane < kMaxMirrorSurfaces ? pane : 0];
 }
 
@@ -1057,6 +1092,12 @@ static_assert(kMaxMirrorGlasses == kMaxMirrorSurfaces,
 // gplvr_mirrors.ini: the surface's own label, numbered from the second of a kind. The shared view
 // has one pane and still a glass, and an aim, per surface.
 void publishPaneGlasses() {
+    if (g_state.virtualView) {
+        const char* name = kVirtualMirrorName;
+        int         side = 0;
+        mirrorConfigSetGlasses(&name, &side, 1);
+        return;
+    }
     const char* labels[kMaxMirrorGlasses] = {};
     char        names[kMaxMirrorGlasses][kMirrorGlassNameBytes] = {};
     const char* pointers[kMaxMirrorGlasses] = {};
@@ -1111,6 +1152,53 @@ bool viewedTeam(int& driver, int& team, const char*& fallback) {
         }
     }
     return true;
+}
+
+// Whether the view is a cockpit camera, the only ones with a mirror (gpl_camModeHasMirror
+// 0x4550D0). False when the mode cannot be placed in this image.
+bool cockpitCamera() {
+    uintptr_t modeAt = rebase(kViewCameraMode);
+    if (!modeAt) return false;
+    int mode = *reinterpret_cast<const int*>(modeAt);
+    return mode >= 1 && mode <= 3;
+}
+
+// Whether this frame's view gets the virtual mirror instead of the car's.
+bool virtualMirrorWanted() {
+    if (!mirrorVirtual()) return false;
+    if (!rebase(kViewCameraMode)) {
+        if (!g_state.virtualModeRefusedSaid) {
+            g_state.virtualModeRefusedSaid = true;
+            logf("virtual mirror: the view's camera mode %08X cannot be placed in this image "
+                 "(deltas %s), so the car keeps its own mirrors",
+                 static_cast<unsigned>(kViewCameraMode), rebaseSummary());
+        }
+        return false;
+    }
+    return cockpitCamera();
+}
+
+// The virtual mirror takes over from the car's glasses, and hands back to them: either way the
+// panes are built again and the car's glasses are the authored ones until something derives them.
+void enterVirtualMirror() {
+    State& s = g_state;
+    mirrorUvRelease();
+    mirrorSharedOff();
+    releasePanes();
+    s.sharedView = false;
+    s.vanillaApplied = false;
+    s.virtualView = true;
+    logf("virtual mirror: on, in place of the car's own mirrors");
+}
+
+void leaveVirtualMirror() {
+    State& s = g_state;
+    releasePanes();
+    virtualMirrorRelease();
+    mirrorConfigSetGlasses(nullptr, nullptr, 0);
+    s.virtualView = false;
+    s.paneDriver = -1000;
+    logf("virtual mirror: off, the car's own mirrors are back");
 }
 
 // THE COCKPIT CAMERA'S PER-CAR POSITION (CameraConfig), added to both eyes. Moving the eyes rather
@@ -1233,6 +1321,7 @@ bool viewedCarDerive() {
     // out, and the UVs of the car before it are put back either way.
     mirrorUvSetSurfaces(team, g_derivedActive ? &g_derivedSet : nullptr);
     releasePanes();
+    virtualMirrorForgetSeat();
     return true;
 }
 
@@ -1426,6 +1515,17 @@ void stereoEyeCentreShift(int eye, float& dx, float& dy) {
 
 bool stereoMirrorOnlyPass() { return g_state.mirrorOnly; }
 
+bool stereoVirtualMirrorCopy(int readSurface, int& eye, int& width, int& height) {
+    const State& s = g_state;
+    if (!s.virtualView || s.paneCount != 1 || !s.pane[0].surface || g_walkPass < 0 ||
+        readSurface != static_cast<int>(reinterpret_cast<intptr_t>(s.pane[0].surface)))
+        return false;
+    eye = g_walkPass;
+    width = s.paneRect[0].w;
+    height = s.paneRect[0].h;
+    return true;
+}
+
 int stereoMirrorPaneOf(const void* camera) {
     for (int i = 0; camera && i < g_state.paneCount; ++i)
         if (camera == g_state.pane[i].camera) return i;
@@ -1488,6 +1588,7 @@ void stereoRelease() {
     // before anything here can look at it again. The car's authored UVs go back too, and the
     // regions are laid out again on the next frame that has a mirror.
     mirrorCacheRelease();
+    virtualMirrorRelease();
     mirrorUvRelease();
     releasePanes();
     releaseHalf(g_state.half[0]);
@@ -1651,6 +1752,63 @@ MirrorGlass mirrorGlassOf(const PaneGeometry& glass) {
     return out;
 }
 
+// The glass's plane, kept on the eye's side, for the car renderer: world normal, and the camera's
+// signed distance from the plane, since the renderer's positions are camera-relative. The car's
+// move in this glass is along its forward axis, R's first column.
+void aimOwnCar(const PaneFrame& frame, const MirrorGlass& mirror, const MirrorGlassView& view,
+               const MirrorAim& glassAim) {
+    if (!mirrorOwnCar() || !glassAim.carReflection) return;
+    float shift[3] = {frame.R[0] * glassAim.carOffset, frame.R[3] * glassAim.carOffset,
+                      frame.R[6] * glassAim.carOffset};
+    float plane[4];
+    localToWorld(frame.R, view.normal[0], view.normal[1], view.normal[2], plane[0], plane[1],
+                 plane[2]);
+    plane[3] = (view.camera[0] - mirror.centre[0]) * view.normal[0] +
+               (view.camera[1] - mirror.centre[1]) * view.normal[1] +
+               (view.camera[2] - mirror.centre[2]) * view.normal[2];
+    mirrorOwnCarPaneSet(plane, shift);
+}
+
+// Points p[43..83] through an exact pane: GPL sets the mirror camera's principal point from
+// p[82..83] before binding it (gpl_sceneRender 0x487620: cameraSetFov(p[81]),
+// cameraSetPrincipalPoint(p[82], p[83])).
+void aimExact(SceneParams* params, const MirrorStock& stock, const PaneFrame& frame,
+              const MirrorGlassView& view, void* camera, PaneAim& aim) {
+    const MirrorPortal& exact = view.exact;
+    aimCamera(params, stock, frame, view.camera, exact.forward, exact.fov, exact.fovV,
+              view.distance, camera, aim, exact.up);
+    params->mirrorCx = exact.cx;
+    params->mirrorCy = exact.cy;
+    float nearZ = exact.depth - kExactNearMargin;
+    if (nearZ > g_state.paneNear) paneCameraNear(camera, nearZ);
+    aim.cx = exact.cx;
+    aim.cy = exact.cy;
+    aim.nearZ = nearZ > g_state.paneNear ? nearZ : g_state.paneNear;
+}
+
+// aimPane for the virtual mirror. mirrorMode kMirrorVanilla keeps GPL's own mirror camera, whose
+// 40 degrees go across the picture: square pixels cut it to the glass's height.
+void aimVirtual(SceneParams* params, const MirrorStock& stock, const PaneFrame& frame,
+                const float eye[3], void* camera, PaneAim& aim) {
+    if (mirrorVanilla()) {
+        params->mirrorCx = 0.0f;
+        params->mirrorCy = 0.0f;
+        auto bytes = static_cast<unsigned char*>(camera);
+        *reinterpret_cast<float*>(bytes + kCameraAspect) = 1.0f;
+        bytes[kCameraDirty] = 1;
+        aim.fov = stock.fov * 57.2957795f;
+        aim.yaw = 180.0f;
+        return;
+    }
+    float e[3];
+    worldToLocal(frame, eye, e);
+    MirrorAim       glassAim = mirrorConfigVirtualAim();
+    MirrorGlassView view;
+    if (!virtualMirrorView(g_virtualMirror, glassAim, e, view)) return;
+    aimExact(params, stock, frame, view, camera, aim);
+    aimOwnCar(frame, g_virtualMirror.glass, view, glassAim);
+}
+
 // Aims p[43..83] as the reflection in one glass of `eye` (world), with the driver's aim of THIS
 // glass from gplvr_mirrors.ini. `side` is the glass's index, its pane's and its aim's, in eye
 // pass `pass`. Starts from the stock view every time, so aims never compound.
@@ -1667,6 +1825,10 @@ void aimPane(SceneParams* params, const MirrorStock& stock, const PaneFrame& fra
 
     mirrorOwnCarPaneClear();
     mirrorOwnCarFrameSet(frame.origin, frame.R);
+    if (g_state.virtualView) {
+        aimVirtual(params, stock, frame, eye, camera, aim);
+        return;
+    }
     float e[3];
     worldToLocal(frame, eye, e);
     MirrorGlass     mirror = mirrorGlassOf(glass);
@@ -1676,37 +1838,76 @@ void aimPane(SceneParams* params, const MirrorStock& stock, const PaneFrame& fra
     // In the housing the field is what the model's glass shows this eye (MirrorWindow.h).
     mirrorWindowFit(side, pass, mirror, glassAim, e, made, view);
     if (!made) return;
-    const MirrorPortal& exact = view.exact;
-    if (mirrorExact() && exact.depth > 0.0f) {
-        // GPL sets the mirror camera's principal point from p[82..83] before binding it
-        // (gpl_sceneRender 0x487620: cameraSetFov(p[81]), cameraSetPrincipalPoint(p[82], p[83])).
-        aimCamera(params, stock, frame, view.camera, exact.forward, exact.fov, exact.fovV,
-                  view.distance, camera, aim, exact.up);
-        params->mirrorCx = exact.cx;
-        params->mirrorCy = exact.cy;
-        float nearZ = exact.depth - kExactNearMargin;
-        if (nearZ > g_state.paneNear) paneCameraNear(camera, nearZ);
-        aim.cx = exact.cx;
-        aim.cy = exact.cy;
-        aim.nearZ = nearZ > g_state.paneNear ? nearZ : g_state.paneNear;
-    } else {
+    if (mirrorExact() && view.exact.depth > 0.0f)
+        aimExact(params, stock, frame, view, camera, aim);
+    else
         aimCamera(params, stock, frame, view.camera, view.direction, view.fov, view.fovV,
                   view.distance, camera, aim);
-    }
-    if (!mirrorOwnCar() || !glassAim.carReflection) return;
+    aimOwnCar(frame, mirror, view, glassAim);
+}
 
-    // The glass's plane, kept on the eye's side, for the car renderer: world normal, and the
-    // camera's signed distance from the plane, since the renderer's positions are camera-relative.
-    // The car's move in this glass is along its forward axis, R's first column.
-    float shift[3] = {frame.R[0] * glassAim.carOffset, frame.R[3] * glassAim.carOffset,
-                      frame.R[6] * glassAim.carOffset};
-    float plane[4];
-    localToWorld(frame.R, view.normal[0], view.normal[1], view.normal[2], plane[0], plane[1],
-                 plane[2]);
-    plane[3] = (view.camera[0] - mirror.centre[0]) * view.normal[0] +
-               (view.camera[1] - mirror.centre[1]) * view.normal[1] +
-               (view.camera[2] - mirror.centre[2]) * view.normal[2];
-    mirrorOwnCarPaneSet(plane, shift);
+// This frame's virtual mirror (g_virtualMirror), from GPL's cockpit eye `seat` (world). False when
+// it cannot be placed.
+bool placeVirtualMirror(const PaneFrame& frame, const float seat[3]) {
+    float eye[3];
+    worldToLocal(frame, seat, eye);
+    virtualMirrorSeat(eye);
+    float offset[3] = {0.0f, 0.0f, 0.0f};
+    cameraConfigOffset(offset);
+    MirrorAim aim = mirrorConfigVirtualAim();
+    // GPL's own mirror view is not aimed, so its glass is not turned either.
+    if (mirrorVanilla()) aim.yaw = aim.pitch = 0.0f;
+    if (!virtualMirrorPlace(offset, aim, g_virtualMirror)) return false;
+
+    const MirrorGlass& glass = g_virtualMirror.glass;
+    g_virtualGlass.label = kVirtualMirrorName;
+    std::memcpy(g_virtualGlass.centre, glass.centre, sizeof(glass.centre));
+    std::memcpy(g_virtualGlass.normal, glass.normal, sizeof(glass.normal));
+    g_virtualGlass.halfWidth = glass.halfWidth;
+    g_virtualGlass.halfHeight = glass.halfHeight;
+    return true;
+}
+
+// Draws the virtual mirror over eye pass `pass`'s finished picture, whose camera stands at `eye`
+// (world) with the axes of `orientation`'s columns and the frustum pending for the pass.
+void drawVirtualMirror(const PaneFrame& frame, int pass, const float eye[3],
+                       const float orientation[9]) {
+    const State& s = g_state;
+    int          slot = mirrorFromEachEye() ? pass : 0;
+    if (!virtualMirrorHeld(slot)) return;
+
+    // gpl_cameraRebuildProjection (Stereo.h): screen_x = cx - cot(fov/2) y/x to the right,
+    // screen_y = cy - z/(x tan(fovV/2)) downward, with x along the camera's forward axis and
+    // tan(fovV/2) = tan(fov/2) aspect height / width. Clip space is those times w = x, y up.
+    const int* rect = s.eyeRect[pass];
+    float      tanH = std::tan(s.pendingFov[pass] * 0.5f);
+    float      tanV = tanH * s.pendingAspect[pass] * static_cast<float>(rect[3]) /
+                 static_cast<float>(rect[2] > 0 ? rect[2] : 1);
+    if (!(tanH > 0.0f) || !(tanV > 0.0f)) return;
+    float cx = s.pendingPrincipal[pass][0];
+    float cy = s.pendingPrincipal[pass][1];
+    auto  clip = [&](const float point[3], float out[4]) {
+        float w[3];
+        localToWorld(frame.R, point[0], point[1], point[2], w[0], w[1], w[2]);
+        for (int i = 0; i < 3; ++i) w[i] += frame.origin[i] - eye[i];
+        float axis[3];
+        for (int column = 0; column < 3; ++column)
+            axis[column] = orientation[0 * 3 + column] * w[0] + orientation[1 * 3 + column] * w[1] +
+                           orientation[2 * 3 + column] * w[2];
+        out[0] = cx * axis[0] - axis[1] / tanH;
+        out[1] = axis[2] / tanV - cy * axis[0];
+        out[2] = 0.0f;
+        out[3] = axis[0];
+    };
+    float corner[4][4], rim[4][4];
+    for (int i = 0; i < 4; ++i) {
+        clip(g_virtualMirror.corner[i], corner[i]);
+        clip(g_virtualMirror.rim[i], rim[i]);
+    }
+    int viewport[4] = {rect[0], s.sourceHeight - rect[1] - rect[3], rect[2], rect[3]};
+    // Everything GPL has queued for the eye goes into it first.
+    rasterFlushPending();
+    virtualMirrorDraw(slot, viewport, corner, rim);
 }
 
 // A shared-pane mirrorMode for this frame (MirrorShared.h): the derived glasses with their aims,
@@ -1882,7 +2083,10 @@ void stereoTakePaneCounts(unsigned& rendered, unsigned& outOfView) {
 bool stereoMirrorDueThisFrame() {
     if (!stereoMirrorOn()) return false;
     if (g_options.mirrorUpdateInterval <= 1) return true;
-    if (mirrorFromEachEye() && !mirrorCacheReady()) return true;
+    // The virtual mirror keeps each eye's picture in a texture of its own.
+    bool eyesKept = g_state.virtualView ? virtualMirrorHeld(0) && virtualMirrorHeld(1)
+                                        : mirrorCacheReady();
+    if (mirrorFromEachEye() && !eyesKept) return true;
     return (flatFramesTickFrameIndex() % g_options.mirrorUpdateInterval) == 0;
 }
 
@@ -1919,7 +2123,9 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
     // camera is one that will not render the mirror and still draws a car that samples it --
     // an extra render through the present hook is exactly that -- so it wants the restore for
     // the same reason a skipped frame does. With nothing saved yet the restore costs a compare.
-    bool cacheEyes = mirrorFromEachEye() && g_options.mirrorUpdateInterval > 1;
+    bool wantVirtual = virtualMirrorWanted();
+    bool cacheEyes =
+        mirrorFromEachEye() && g_options.mirrorUpdateInterval > 1 && !wantVirtual;
     // The params block is the GAME'S live memory, not a copy of it -- gpl_simFrameRender
     // reuses it and zeroes p[43] the moment sceneRender returns. So anything we adjust in
     // it has to be put back before we hand control away. The mirror aim is the frame
@@ -1997,6 +2203,19 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
     // GPL's own single image, unaimed, and the reason is logged when it changes.
     bool      panes = false;
     PaneFrame paneFrame = {};
+
+    // The virtual mirror is placed on every frame of a cockpit view, with a mirror camera or
+    // without: an extra render has none, and shows the picture of the frame before it. A TV view
+    // keeps it in force and shows nothing.
+    if (g_state.virtualView && !wantVirtual && (savedMirror || !mirrorVirtual()))
+        leaveVirtualMirror();
+    bool virtualPlaced = false;
+    if (wantVirtual && stereoMirrorOn()) {
+        paneFrameFromStock(mirrorStock, paneFrame);
+        float seat[3] = {savedX, savedY, savedZ};
+        virtualPlaced = placeVirtualMirror(paneFrame, seat);
+    }
+
     if (savedMirror && stereoMirrorOn()) {
         if (!(params->mirrorFlags & 1u)) {
             reportPanes("GPL renders the mirror straight into mirror.mip, so there are no "
@@ -2008,6 +2227,14 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
                         "cannot be moved -- one stock image");
         } else if (!ensurePolyGate()) {
             reportPanes("the polyDraw gate could not be installed -- one stock image");
+        } else if (wantVirtual) {
+            if (!g_state.virtualView) enterVirtualMirror();
+            // The viewed car, for its preset; its glasses stay as authored.
+            viewedCarDerive();
+            panes = virtualPlaced && ensureVirtualPane(savedMirror);
+            reportPanes(panes ? "the virtual mirror renders its own reflection; the car's own "
+                                "mirrors are black"
+                              : "the virtual mirror's camera is not built -- GPL's own mirror");
         } else if (mirrorVanilla()) {
             useGplMirror(true);
             reportPanes("mirrorMode -1 (Vanilla): GPL's own mirror camera and the car's own UVs, "
@@ -2430,6 +2657,10 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
 
         original(params);
         mirrorOwnCarPaneClear();
+        if (virtualPlaced && g_state.virtualView) {
+            float eye[3] = {params->eyeX, params->eyeY, params->eyeZ};
+            drawVirtualMirror(paneFrame, pass, eye, composed);
+        }
         // Inside a frame-trace window: the eye's bins are flushed now rather than at the next
         // bind, so the GL viewport and scissor read are the ones its polygons were drawn with.
         if (frameTraceArmed()) {

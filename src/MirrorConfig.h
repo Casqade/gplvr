@@ -37,16 +37,39 @@ namespace gplvr {
 // metres, positive forward. An outside model's housing can sit ahead of the cockpit's glass, so the
 // cut at the glass leaves its rim in the picture; moving the car back puts it behind. carReflection
 // off leaves the car out of this glass.
+//
+// THE VIRTUAL MIRROR (vrVirtualMirror, VirtualMirror.h) is one more glass, named "virtual", with
+// the same five values and a place of its own: virtualAhead, virtualUp, virtualRight, metres from
+// the driver's seated eye along the car's axes to its centre, and virtualWidth. Its yaw and pitch
+// turn it from the aim that shows straight behind the car from that eye.
 struct MirrorAim {
     float yaw = 0.0f;
     float pitch = 0.0f;
     float fovScale = 1.0f;
     float carOffset = 0.0f;
     bool  carReflection = true;
+    // The virtual mirror's alone.
+    float ahead = 0.70f;
+    float up = 0.16f;
+    float right = 0.0f;
+    float width = 0.30f;
 };
 
 // The limits of MirrorAim::carOffset, metres either way.
 constexpr float kMaxMirrorCarOffset = 0.5f;
+
+// The virtual mirror's name and the limits of its place, metres.
+constexpr const char kVirtualMirrorName[] = "virtual";
+constexpr float      kVirtualMirrorMinAhead = 0.20f;
+constexpr float      kVirtualMirrorMaxAhead = 2.00f;
+constexpr float      kVirtualMirrorMaxSide = 1.00f;  // up and right, either way
+constexpr float      kVirtualMirrorMinWidth = 0.05f;
+constexpr float      kVirtualMirrorMaxWidth = 1.00f;
+
+// What a glass has without values in the file. The virtual mirror's view is 1.6 times wider than
+// a flat mirror's, about the 40 degrees GPL's own mirror camera has, and leaves the driver's car
+// out: seen from above the driver's head, that car fills the bottom of the picture.
+MirrorAim mirrorAimDefault(const char* name);
 
 // The longest glass name, terminator included: "centre" plus a digit for a car with two of them.
 constexpr int kMirrorGlassNameBytes = 12;
@@ -99,8 +122,13 @@ void mirrorConfigSetGlasses(const char* const names[], const int sides[], int co
 int  mirrorConfigGlassCount();
 const char* mirrorConfigGlassName(int glass);  // never null
 int  mirrorConfigGlassSide(int glass);
+// Whether the glass being drawn and aimed is the virtual mirror, which is then the only one.
+bool mirrorConfigVirtual();
 
-// The aim aimPane uses for one pane's glass. Neutral for a glass with none.
+// The viewed car's values for the virtual mirror, whichever glasses are being drawn.
+MirrorAim mirrorConfigVirtualAim();
+
+// The aim aimPane uses for one pane's glass. mirrorAimDefault for a glass with none.
 MirrorAim mirrorAimFor(int glass);
 
 // The live aim of one glass, for tweak mode to write. Made on first use, so a glass nobody has

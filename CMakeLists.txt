@@ -160,6 +160,7 @@ else()
         src/TextEntry.cpp
         src/TickClock.cpp
         src/TweakApi.cpp
+        src/VirtualMirror.cpp
         src/VrCamera.cpp
         src/VrInput.cpp
         src/VrMenu.cpp

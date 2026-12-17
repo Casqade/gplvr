@@ -432,8 +432,11 @@ bool pribludaRowOffered() { return pribludaPresence() != kPribludaAbsent; }
 // Settings only gplvr's renderer acts on are hidden while the vanilla one draws.
 bool gplvrRendererSelected() { return rendererType() != 0; }
 
-// The player car belongs to the 3D mirror mode, drawn by gplvr's renderer (MirrorOwnCar.cpp).
-bool mirrorPlayerCarRowOffered() { return mirrorExact() && gplvrRendererSelected(); }
+// The player car belongs to the 3D mirror mode and to a virtual mirror that is aimed, drawn by
+// gplvr's renderer (MirrorOwnCar.cpp).
+bool mirrorPlayerCarRowOffered() {
+    return (mirrorExact() || (mirrorVirtual() && !mirrorVanilla())) && gplvrRendererSelected();
+}
 
 // The mirror's far bounds are scaled in gplvr's renderer's walk redirect (BakedMirror.cpp).
 bool mirrorDrawDistanceRowOffered() { return g_options.vr && gplvrRendererSelected(); }
@@ -450,9 +453,10 @@ bool gplMenuHeadLocked() { return g_options.vrGplMenuMode != 1; }
 // that is drawn only while one is being driven -- so their rows are greyed out in the front end.
 bool inSession() { return !windowInFrontEnd(); }
 // Mirror setup also needs glasses to aim: none in mirrorMode -1 (Vanilla), nor on a car whose
-// glasses were not found in its model, which shows GPL's own mirror too.
+// glasses were not found in its model, which shows GPL's own mirror too. The virtual mirror can be
+// placed in every mode and on every car.
 bool mirrorSetupAvailable() {
-    return inSession() && !mirrorVanilla() && mirrorConfigGlassCount() > 0;
+    return inSession() && (!mirrorVanilla() || mirrorVirtual()) && mirrorConfigGlassCount() > 0;
 }
 // With Pribluda mode Off there is no panel to arrange or place, so the rows leave the page.
 bool pribludaSetupOffered() { return pribludaRowOffered() && g_options.vrHudMode != 0; }
@@ -512,6 +516,11 @@ MenuRow g_rows[] = {
 
     {"Camera position", kRowAction, kCommandCameraTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Adjust camera position and cockpit scale for this car", kTabCockpit, nullptr, inSession},
+    {"Virtual mirror", kRowToggleBool, kCommandNone, &g_options.vrVirtualMirror, nullptr, nullptr,
+     0, 0, 0,
+     "One road car style mirror in front of you. Car mirrors turn black\n"
+     "Move, resize and aim it for each car in Mirror setup",
+     kTabCockpit},
     {"Mirror setup", kRowAction, kCommandMirrorTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Enter mirror tweaking mode to tune car mirrors", kTabCockpit, nullptr,
      mirrorSetupAvailable},
@@ -2007,13 +2016,15 @@ void runCommand(int command) {
                 notice("Mirrors can only be tweaked in a car");
                 break;
             }
-            if (mirrorVanilla()) {
+            if (mirrorVanilla() && !mirrorVirtual()) {
                 notice("Vanilla mirrors are the game's own and can't be tweaked");
                 break;
             }
             if (mirrorConfigGlassCount() < 1) {
-                notice("This car's mirrors weren't found in its model, so it shows the game's "
-                       "own mirror");
+                notice(mirrorVirtual() ? "The virtual mirror isn't being drawn: it needs a cockpit "
+                                         "view and mirrors turned on"
+                                       : "This car's mirrors weren't found in its model, so it "
+                                         "shows the game's own mirror");
                 break;
             }
             // The keyboard modes edit the same numbers. One owner at a time, decided
@@ -2158,6 +2169,7 @@ bool saveSettings() {
     // quietly wrong -- so they are kept in the same order to make the omission visible.
     writeInt("vrHudMode", g_options.vrHudMode);
     writeInt("mirrorMode", g_options.mirrorMode);
+    writeInt("vrVirtualMirror", g_options.vrVirtualMirror ? 1 : 0);
     writeInt("mirrorPlayerCar", g_options.mirrorPlayerCar);
     writeFloat("mirrorDrawDistance", g_options.mirrorDrawDistance);
     writeFloat("mirrorDetailDistance", g_options.mirrorDetailDistance);
@@ -2196,16 +2208,16 @@ bool saveSettings() {
     logf("vr menu: saved debugKeys=%d%s", g_options.debugKeys ? 1 : 0, keys);
     notice("Saved to gplvr.ini");
     logf("vr menu: saved to %s -- vrHudMode=%d mirrorUpdateInterval=%d "
-         "mirrorMode=%d mirrorPlayerCar=%d mirrorDrawDistance=%.3f mirrorDetailDistance=%.3f "
-         "frameRate=%d vrRendererType=%d pribludaUpdateInterval=%d "
+         "mirrorMode=%d vrVirtualMirror=%d mirrorPlayerCar=%d mirrorDrawDistance=%.3f "
+         "mirrorDetailDistance=%.3f frameRate=%d vrRendererType=%d pribludaUpdateInterval=%d "
          "vrRenderScale=%.3f vrGplMenuMode=%d vrGplMenuScale=%.3f vrGplMenuDistance=%.3f "
          "vrReplayPanelDistance=%.3f vrCursorScale=%.3f vrHudBackdropOpacity=%.3f "
          "vrGplTextScale=%d "
          "vrGplTextSpread=%.3f vrGamma=%.3f vrHorizonLock=%.3f vrReplayHorizonLock=%.3f "
          "vrWorldScale=%.3f vrHeadAudioWidth=%.3f vrMonitorEye=%d",
          path, g_options.vrHudMode, g_options.mirrorUpdateInterval, g_options.mirrorMode,
-         g_options.mirrorPlayerCar, g_options.mirrorDrawDistance, g_options.mirrorDetailDistance,
-         g_options.frameRate,
+         g_options.vrVirtualMirror ? 1 : 0, g_options.mirrorPlayerCar,
+         g_options.mirrorDrawDistance, g_options.mirrorDetailDistance, g_options.frameRate,
          g_options.vrRendererType,
          g_options.pribludaUpdateInterval, g_options.vrRenderScale, g_options.vrGplMenuMode,
          g_options.vrGplMenuScale, g_options.vrGplMenuDistance,
@@ -2709,8 +2721,14 @@ void tweakSummary(Mode mode, char* out, size_t size) {
         // On the car page the car's state too, since a car left out of the glass shows nothing to
         // read it from.
         case Mode::MirrorTweak: {
-            int selected = mirrorConfigSelected();
-            if (tweakPage(TweakTarget::Mirror) != kMirrorPageCar) {
+            // The virtual mirror is the only one, whatever was selected among the car's.
+            int selected = mirrorConfigVirtual() ? 0 : mirrorConfigSelected();
+            if (tweakPage(TweakTarget::Mirror) == kMirrorPagePlace) {
+                MirrorAim aim = mirrorConfigVirtualAim();
+                _snprintf_s(out, size, _TRUNCATE,
+                            "Virtual mirror position: %.2f m away, %.0f cm wide", aim.ahead,
+                            aim.width * 100.0f);
+            } else if (tweakPage(TweakTarget::Mirror) != kMirrorPageCar) {
                 _snprintf_s(out, size, _TRUNCATE, "Mirror setup: %s", mirrorConfigSelectedName());
             } else if (selected < 0) {
                 _snprintf_s(out, size, _TRUNCATE, "Car reflection: all mirrors");
@@ -3842,8 +3860,11 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             break;
         case Mode::MirrorTweak: {
             int  selected = mirrorConfigSelected();
+            bool virtualOne = mirrorConfigVirtual();
             char which[64] = {};
-            if (selected < 0)
+            if (virtualOne)
+                _snprintf_s(which, sizeof(which), _TRUNCATE, "the mirror");
+            else if (selected < 0)
                 _snprintf_s(which, sizeof(which), _TRUNCATE, "all mirrors");
             else
                 _snprintf_s(which, sizeof(which), _TRUNCATE, "the %s mirror",
@@ -3852,16 +3873,31 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
                 add("%s up/down: move reflected car forward/back in %s", stick, which);
                 add("%s: show/hide reflected car in %s", trigger, which);
                 add("%s click: reset reflected car offset in %s", stick, which);
+            } else if (tweakPage(TweakTarget::Mirror) == kMirrorPagePlace) {
+                add("%s: move the mirror", stick);
+                add("%s + %s: change mirror distance", trigger, stick);
+                add("%s + %s: change mirror size", grip, stick);
+                add("%s click: reset mirror position and size", stick);
             } else {
                 add("%s: rotate the mirror", stick);
                 add("%s + %s: change mirror magnification", trigger, stick);
                 add("%s click: reset state for %s", stick, which);
             }
-            add("%s: cycle between mirrors", controlName(kInputPrimary));
-            add("%s: switch between mirror setup and player car reflection offset",
-                controlName(kInputSecondary));
+            if (!virtualOne) {
+                add("%s: cycle between mirrors", controlName(kInputPrimary));
+                add("%s: switch between mirror setup and player car reflection offset",
+                    controlName(kInputSecondary));
+            } else if (mirrorVanilla()) {
+                add("Pick another Mirrors mode to aim the mirror");
+            } else {
+                add("%s: switch between mirror aim, position and player car reflection",
+                    controlName(kInputSecondary));
+            }
             if (tweakPage(TweakTarget::Mirror) == kMirrorPageCar && !mirrorOwnCar())
-                add("Player's car is shown only in 3D mirrors with \"Show player car in mirror\" on");
+                add(virtualOne
+                        ? "Player's car is shown only with \"Show player car in mirror\" on"
+                        : "Player's car is shown only in 3D mirrors with \"Show player car in "
+                          "mirror\" on");
             add("%s: go back to VR menu", grip);
             break;
         }
@@ -4479,7 +4515,7 @@ void vrMenuPoll() {
     // GPL's own mirror: back to the menu, as at a crossing.
     if (state.mode == Mode::MirrorTweak && !frontEnd && !mirrorSetupAvailable() &&
         state.hand >= 0 && state.hand < kHands) {
-        logf("vr menu: mirror setup closed -- %s", mirrorVanilla()
+        logf("vr menu: mirror setup closed -- %s", mirrorVanilla() && !mirrorVirtual()
                                                        ? "Mirrors mode is Vanilla"
                                                        : "the car has no glasses to aim");
         enterMode(Mode::Menu, state.hand);

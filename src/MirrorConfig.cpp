@@ -63,6 +63,8 @@ constexpr const char kFileHeader[] =
     "; Positive yaw turns that mirror's view toward the car's right, so a symmetric pair has opposite signs.\r\n"
     "; <mirror>CarOffset moves your car in that mirror, metres along the car, positive forward;\r\n"
     "; <mirror>CarReflection 0 leaves your car out of it (3D mirrors with your car in them).\r\n"
+    "; The virtual mirror (vrVirtualMirror) is named virtual and has four more values: virtualAhead,\r\n"
+    "; virtualUp and virtualRight place it, metres from your eyes, and virtualWidth sizes it.\r\n"
     "; To reset a car preset, delete its section.\r\n"
     "\r\n";
 
@@ -78,8 +80,11 @@ constexpr float kMaxAimAngle = 45.0f;
 constexpr float kMinFovScale = 0.25f;
 constexpr float kMaxFovScale = 6.0f;
 
-// The values writeSet writes per glass.
+// The values writeSet writes per glass, and the virtual mirror's place on top of them.
 constexpr int kAimValues = 5;
+constexpr int kPlaceValues = 4;
+
+bool virtualName(const char* name) { return _stricmp(name, kVirtualMirrorName) == 0; }
 
 struct NamedAim {
     char      name[kMirrorGlassNameBytes] = {};
@@ -136,7 +141,16 @@ MirrorAim* findOrAddAim(AimSet& set, const char* name) {
     NamedAim& added = set.glass[set.count++];
     added = NamedAim{};
     strncpy_s(added.name, name, _TRUNCATE);
+    added.aim = mirrorAimDefault(name);
     return &added.aim;
+}
+
+// The virtual mirror's place for the log, empty for a glass of the car's own.
+void formatPlace(const char* name, const MirrorAim& aim, char* out, size_t size) {
+    out[0] = '\0';
+    if (virtualName(name))
+        _snprintf_s(out, size, _TRUNCATE, " at ahead %.3f up %+.3f right %+.3f width %.3f m",
+                    aim.ahead, aim.up, aim.right, aim.width);
 }
 
 void formatSet(const AimSet& set, char* out, size_t size) {
@@ -144,10 +158,13 @@ void formatSet(const AimSet& set, char* out, size_t size) {
     size_t used = 0;
     for (int i = 0; i < set.count && used < size; ++i) {
         const NamedAim& entry = set.glass[i];
+        char            place[96];
+        formatPlace(entry.name, entry.aim, place, sizeof(place));
         int wrote = _snprintf_s(out + used, size - used, _TRUNCATE,
-                                "%s%s yaw %.2f pitch %.2f fov %.3f car %s %+.3f m", i ? ", " : "",
-                                entry.name, entry.aim.yaw, entry.aim.pitch, entry.aim.fovScale,
-                                entry.aim.carReflection ? "on" : "off", entry.aim.carOffset);
+                                "%s%s yaw %.2f pitch %.2f fov %.3f car %s %+.3f m%s",
+                                i ? ", " : "", entry.name, entry.aim.yaw, entry.aim.pitch,
+                                entry.aim.fovScale, entry.aim.carReflection ? "on" : "off",
+                                entry.aim.carOffset, place);
         if (wrote < 0) break;
         used += static_cast<size_t>(wrote);
     }
@@ -338,13 +355,21 @@ bool loadEntry(int slot, CarEntry& entry) {
         struct Suffix {
             const char* text;
             float       low, high;
-            int         which;  // 0 yaw, 1 pitch, 2 fov, 3 car offset, 4 car reflection
+            // 0 yaw, 1 pitch, 2 fov, 3 car offset, 4 car reflection; from kPlaceFirst on the
+            // virtual mirror's place: 5 ahead, 6 up, 7 right, 8 width.
+            int         which;
         };
-        const Suffix suffixes[] = {{"FovScale", kMinFovScale, kMaxFovScale, 2},
-                                   {"Pitch", -kMaxAimAngle, kMaxAimAngle, 1},
-                                   {"Yaw", -kMaxAimAngle, kMaxAimAngle, 0},
-                                   {"CarOffset", -kMaxMirrorCarOffset, kMaxMirrorCarOffset, 3},
-                                   {"CarReflection", 0.0f, 1.0f, 4}};
+        constexpr int kPlaceFirst = 5;
+        const Suffix  suffixes[] = {
+            {"FovScale", kMinFovScale, kMaxFovScale, 2},
+            {"Pitch", -kMaxAimAngle, kMaxAimAngle, 1},
+            {"Yaw", -kMaxAimAngle, kMaxAimAngle, 0},
+            {"CarOffset", -kMaxMirrorCarOffset, kMaxMirrorCarOffset, 3},
+            {"CarReflection", 0.0f, 1.0f, 4},
+            {"Ahead", kVirtualMirrorMinAhead, kVirtualMirrorMaxAhead, 5},
+            {"Up", -kVirtualMirrorMaxSide, kVirtualMirrorMaxSide, 6},
+            {"Right", -kVirtualMirrorMaxSide, kVirtualMirrorMaxSide, 7},
+            {"Width", kVirtualMirrorMinWidth, kVirtualMirrorMaxWidth, 8}};
         bool matched = false;
         for (const Suffix& suffix : suffixes) {
             size_t suffixLength = std::strlen(suffix.text);
@@ -355,6 +380,7 @@ bool loadEntry(int slot, CarEntry& entry) {
             size_t nameLength = keyLength - suffixLength;
             if (nameLength >= sizeof(name)) break;
             std::memcpy(name, key, nameLength);
+            if (suffix.which >= kPlaceFirst && !virtualName(name)) break;
             MirrorAim* aim = findOrAddAim(entry.aims, name);
             if (!aim) break;
 
@@ -365,7 +391,11 @@ bool loadEntry(int slot, CarEntry& entry) {
             else if (suffix.which == 1) aim->pitch = value;
             else if (suffix.which == 2) aim->fovScale = value;
             else if (suffix.which == 3) aim->carOffset = value;
-            else aim->carReflection = value >= 0.5f;
+            else if (suffix.which == 4) aim->carReflection = value >= 0.5f;
+            else if (suffix.which == 5) aim->ahead = value;
+            else if (suffix.which == 6) aim->up = value;
+            else if (suffix.which == 7) aim->right = value;
+            else aim->width = value;
             entry.perCar = true;
             matched = true;
             break;
@@ -376,7 +406,7 @@ bool loadEntry(int slot, CarEntry& entry) {
     // before the aim was per glass. Said once per car rather than dropped in silence.
     if (ignored)
         logf("mirror config: [%s] has %d key%s that %s not a <glass>Yaw/Pitch/FovScale/CarOffset/"
-             "CarReflection value and "
+             "CarReflection value, nor the virtual mirror's Ahead/Up/Right/Width, and "
              "%s ignored",
              entry.key, ignored, ignored == 1 ? "" : "s", ignored == 1 ? "is" : "are",
              ignored == 1 ? "is" : "are");
@@ -404,10 +434,11 @@ void ensureFile(const char* path) {
     CloseHandle(file);
 }
 
-// Every glass of one set into one section, three values each. The count of values that could
-// not be written, with the last error in `error`.
-int writeSet(const char* key, const AimSet& set, const char* path, DWORD& error) {
+// Every glass of one set into one section. The count of values that could not be written, with the
+// last error in `error` and how many there were in `total`.
+int writeSet(const char* key, const AimSet& set, const char* path, DWORD& error, int& total) {
     int failed = 0;
+    total = 0;
     for (int i = 0; i < set.count; ++i) {
         const NamedAim& entry = set.glass[i];
         auto write = [&](const char* suffix, const char* format, float value) {
@@ -425,6 +456,13 @@ int writeSet(const char* key, const AimSet& set, const char* path, DWORD& error)
         write("FovScale", "%.3f", entry.aim.fovScale);
         write("CarOffset", "%.3f", entry.aim.carOffset);
         write("CarReflection", "%.0f", entry.aim.carReflection ? 1.0f : 0.0f);
+        total += kAimValues;
+        if (!virtualName(entry.name)) continue;
+        write("Ahead", "%.3f", entry.aim.ahead);
+        write("Up", "%.3f", entry.aim.up);
+        write("Right", "%.3f", entry.aim.right);
+        write("Width", "%.3f", entry.aim.width);
+        total += kPlaceValues;
     }
     return failed;
 }
@@ -637,11 +675,29 @@ int mirrorConfigGlassSide(int glass) {
     return g_config.glassSide[glass];
 }
 
+MirrorAim mirrorAimDefault(const char* name) {
+    MirrorAim aim;
+    if (virtualName(name)) {
+        aim.fovScale = 1.6f;
+        aim.carReflection = false;
+    }
+    return aim;
+}
+
+bool mirrorConfigVirtual() {
+    return g_config.glasses == 1 && virtualName(g_config.glassName[0]);
+}
+
+MirrorAim mirrorConfigVirtualAim() {
+    int at = findAim(g_config.live, kVirtualMirrorName);
+    return at >= 0 ? g_config.live.glass[at].aim : mirrorAimDefault(kVirtualMirrorName);
+}
+
 MirrorAim mirrorAimFor(int glass) {
     const Config& c = g_config;
     if (glass < 0 || glass >= c.glasses) return MirrorAim{};
     int at = findAim(c.live, c.glassName[glass]);
-    return at >= 0 ? c.live.glass[at].aim : MirrorAim{};
+    return at >= 0 ? c.live.glass[at].aim : mirrorAimDefault(c.glassName[glass]);
 }
 
 MirrorAim* mirrorAimSlot(int glass) {
@@ -671,6 +727,7 @@ int mirrorConfigSelectStep(int direction) {
 }
 
 const char* mirrorConfigSelectedName() {
+    if (mirrorConfigVirtual()) return "virtual mirror";
     return g_config.selected < 0 ? "all mirrors" : mirrorConfigGlassName(g_config.selected);
 }
 
@@ -684,10 +741,13 @@ void mirrorConfigFormatAims(char* out, size_t size) {
     size_t used = 0;
     for (int i = 0; i < c.glasses && used < size; ++i) {
         MirrorAim aim = mirrorAimFor(i);
+        char      place[96];
+        formatPlace(c.glassName[i], aim, place, sizeof(place));
         int wrote = _snprintf_s(out + used, size - used, _TRUNCATE,
-                                "%s%s%s yaw %.2f pitch %.2f fov %.3f car %s %+.3f m", i ? ", " : "",
-                                i == c.selected ? "*" : "", c.glassName[i], aim.yaw, aim.pitch,
-                                aim.fovScale, aim.carReflection ? "on" : "off", aim.carOffset);
+                                "%s%s%s yaw %.2f pitch %.2f fov %.3f car %s %+.3f m%s",
+                                i ? ", " : "", i == c.selected ? "*" : "", c.glassName[i], aim.yaw,
+                                aim.pitch, aim.fovScale, aim.carReflection ? "on" : "off",
+                                aim.carOffset, place);
         if (wrote < 0) break;
         used += static_cast<size_t>(wrote);
     }
@@ -742,11 +802,12 @@ void mirrorConfigSave() {
     const char* path = ensurePath();
     ensureFile(path);
     DWORD error = 0;
-    int   failed = writeSet(c.key, c.live, path, error);
+    int   total = 0;
+    int   failed = writeSet(c.key, c.live, path, error, total);
     if (failed) {
         logf("mirror config: %d of %d values for [%s] could not be written to %s (error %lu) -- "
              "the aim stays until the game exits",
-             failed, kAimValues * c.live.count, c.key, path, error);
+             failed, total, c.key, path, error);
         return;
     }
     c.edited = false;

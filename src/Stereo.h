@@ -215,6 +215,11 @@ void stereoOnCameraBind(void* camera);
 // renders one pane into mirror.mip and nothing into the eye.
 bool stereoMirrorOnlyPass();
 
+// Whether a copy-out reading `readSurface` is the virtual mirror's picture (VirtualMirror.h), which
+// goes into a texture of its own and not into mirror.mip: the eye pass it was rendered in, and its
+// size.
+bool stereoVirtualMirrorCopy(int readSurface, int& eye, int& width, int& height);
+
 // The mirror pane whose camera is `camera` (the index the pane loop renders glasses by), or -1 when
 // it is none of them: flat mode's single mirror, GPL's stock image without panes, or no camera. The
 // baked mirror pass keys its cars' kept lists by it (report 105 section 4.54).

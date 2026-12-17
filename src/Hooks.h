@@ -95,6 +95,13 @@ struct Options {
     // sceneRender whose main pass is skipped. VR only.
     int mirrorMode = kMirrorPerGlass;
 
+    // One mirror of gplvr's own in front of the driver instead of the car's (VirtualMirror.h),
+    // drawn over the cockpit; the car's glasses are black meanwhile. mirrorMode says how it is
+    // rendered: from each eye (2, and 1, the same with one glass), once from the head centre (0),
+    // or as GPL's own mirror camera sees it (-1). Its place, size and aim are per car, in
+    // gplvr_mirrors.ini. "Virtual mirror" in the VR menu. VR only.
+    bool vrVirtualMirror = false;
+
     // kMirrorPerGlass: the viewed car's own body in each glass (MirrorOwnCar.h), unless that glass's
     // preset leaves it out (MirrorAim::carReflection). One more car in every mirror render; the
     // car needs the GPL VR renderer. "Show player car reflection" in the VR menu.
@@ -873,7 +880,13 @@ inline bool mirrorSharedPane() {
            g_options.mirrorMode == kMirrorShared;
 }
 inline bool mirrorExact() { return g_options.mirrorMode == kMirrorPerGlass; }
-inline bool mirrorOwnCar() { return mirrorExact() && g_options.mirrorPlayerCar != 0; }
+// The virtual mirror stands in for the car's glasses (vrVirtualMirror, VirtualMirror.h).
+inline bool mirrorVirtual() { return g_options.vr && g_options.vrVirtualMirror; }
+// The virtual mirror's camera is exact in every mode that aims it, so the car can be in it.
+inline bool mirrorOwnCar() {
+    return (mirrorExact() || (mirrorVirtual() && !mirrorVanilla())) &&
+           g_options.mirrorPlayerCar != 0;
+}
 
 // The renderer type of the mode running now (Options::vrRendererType, flatRendererType).
 inline int rendererType() {
