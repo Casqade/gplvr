@@ -17,7 +17,7 @@ Grand Prix Legends is a racing simulator developed by Papyrus Design Group and p
 
 - VR mod itself
 - In-game configurable Pribluda layout
-- Tweakable mirrors (fov & orientation), or a single virtual mirror in place of them
+- Tweakable mirrors (fov & orientation), including alternative virtual mirror mode
 - Horizon Lock as an accessibility feature if you have motion sickness when driving in VR
 
 Despite its name and original intent, GPLVR offers additional features available in non-VR mode as well:
@@ -170,7 +170,7 @@ For that reason and to provide more personalised car setups, GPLVR has a mirror 
 
 If reflections look wrong in every mode, set Mirrors mode to `Vanilla` (VR Menu -> Performance). Mirrors will be rendered the same way GPL draws them, so they won't have any depth and they won't respond to head movement.
 
-If you can't get the car mirrors right at all, or just prefer a single mirror like in a road car, turn on the virtual mirror (VR Menu -> Cockpit -> Virtual mirror). It's drawn in front of you on top of the cockpit, and the car mirrors show the same picture. Mirror Setup then lets you aim, move and resize it for each car.
+If you can't get the car mirrors right at all, or just prefer a single mirror like in a road car, turn on the virtual mirror (VR Menu -> Cockpit -> Virtual mirror) and tweak it in Mirror Setup mode.
 
 
 ## Patches for GPL and GEM+ bugs
