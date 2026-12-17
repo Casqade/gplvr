@@ -186,7 +186,8 @@ struct State {
     bool vanillaApplied = false;
 
     // The virtual mirror is in force (vrVirtualMirror, VirtualMirror.h): pane 0 is its picture and
-    // the only one, the car's UVs are the authored ones and mirror.mip holds the same picture.
+    // the only one, the car's UVs are the authored ones and mirror.mip holds the same picture, one
+    // for both eyes.
     bool virtualView = false;
     bool virtualModeRefusedSaid = false;
 
@@ -2215,6 +2216,7 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
         float seat[3] = {savedX, savedY, savedZ};
         virtualPlaced = placeVirtualMirror(paneFrame, seat);
     }
+    virtualMirrorNewFrame();
 
     if (savedMirror && stereoMirrorOn()) {
         if (!(params->mirrorFlags & 1u)) {
@@ -2233,7 +2235,7 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
             viewedCarDerive();
             panes = virtualPlaced && ensureVirtualPane(savedMirror);
             reportPanes(panes ? "the virtual mirror renders its own reflection, and the car's own "
-                                "mirrors show the same picture"
+                                "mirrors show the same picture, flat, one for both eyes"
                               : "the virtual mirror's camera is not built -- GPL's own mirror");
         } else if (mirrorVanilla()) {
             useGplMirror(true);
@@ -2665,15 +2667,14 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
             rasterFlushPending();
             mirrorCacheRestore(pass);
         }
-        // The same for the virtual mirror's picture, which the car's glasses show: a pass that
-        // renders no mirror draws the car with its own eye's last one. Not placed with the mirrors
-        // turned off, when mirror.mip stays black.
-        if (virtualPlaced && g_state.virtualView && !params->mirrorCamera) {
-            int slot = mirrorFromEachEye() ? pass : 0;
-            if (!virtualMirrorInCar(slot)) {
-                rasterFlushPending();
-                virtualMirrorShowInCar(slot);
-            }
+        // The virtual mirror's picture, which the car's glasses show, is one for both eyes and
+        // stays in mirror.mip across passes that render none; it is put back only when something
+        // else was written there. Not placed with the mirrors turned off, when mirror.mip stays
+        // black.
+        if (virtualPlaced && g_state.virtualView && !params->mirrorCamera &&
+            !virtualMirrorInCar()) {
+            rasterFlushPending();
+            virtualMirrorKeepInCar();
         }
 
         original(params);

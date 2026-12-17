@@ -73,6 +73,7 @@ struct State {
     GLuint      framebuffer = 0;
     Slot        slot[2];
     int         mipSlot = -1;  // whose picture mirror.mip holds, -1 for anything else
+    bool        mipThisFrame = false;  // and it was captured in this frame
     bool        mipRefusalSaid = false;
     int         pictureReports = 12;
     int         errorChecks = 0;
@@ -335,20 +336,41 @@ void virtualMirrorCapture(int slot, int width, int height) {
     if (s.mipSlot == slot) s.mipSlot = -1;  // mirror.mip has this slot's picture before this one
 }
 
-bool virtualMirrorInCar(int slot) { return g_state.mipSlot == slot; }
+namespace {
 
-void virtualMirrorShowInCar(int slot) {
-    State& s = g_state;
-    if (slot < 0 || slot > 1 || s.mipSlot == slot || !ensure(s) || !s.slot[slot].held) return;
+bool fillMip(State& s, int slot, bool thisFrame) {
+    if (slot < 0 || slot > 1 || !ensure(s) || !s.slot[slot].held) return false;
     const Slot& from = s.slot[slot];
     if (mirrorCacheFill(from.texture, from.width, from.height)) {
         s.mipSlot = slot;
-        return;
+        s.mipThisFrame = thisFrame;
+        return true;
     }
-    if (s.mipRefusalSaid) return;
-    s.mipRefusalSaid = true;
-    logf("virtual mirror: its picture could not be copied into mirror.mip (the mirror: line above "
-         "says why, if it was refused for good), so the car's own mirrors keep what they had");
+    if (!s.mipRefusalSaid) {
+        s.mipRefusalSaid = true;
+        logf("virtual mirror: its picture could not be copied into mirror.mip (the mirror: line "
+             "above says why, if it was refused for good), so the car's own mirrors keep what they "
+             "had");
+    }
+    return false;
+}
+
+}  // namespace
+
+void virtualMirrorNewFrame() { g_state.mipThisFrame = false; }
+
+void virtualMirrorShowInCar(int slot) {
+    State& s = g_state;
+    if (s.mipSlot >= 0 && s.mipThisFrame) return;
+    fillMip(s, slot, true);
+}
+
+bool virtualMirrorInCar() { return g_state.mipSlot >= 0; }
+
+void virtualMirrorKeepInCar() {
+    State& s = g_state;
+    if (s.mipSlot >= 0) return;
+    fillMip(s, s.slot[0].held ? 0 : 1, false);
 }
 
 void virtualMirrorNoteWrite(int bitmap) {

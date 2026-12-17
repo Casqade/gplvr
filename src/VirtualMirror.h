@@ -8,11 +8,13 @@
 // way a pane is (Stereo.cpp), from each eye, so it has depth; the picture goes into a texture of
 // its own; and the glass is drawn over the finished eye with no depth test.
 //
-// THE CAR'S OWN GLASSES SHOW THE SAME PICTURE. It is copied over the whole of mirror.mip before
-// each eye draws the car, and the glasses read their parts of it through the UVs they were authored
-// with, as they read GPL's one rear view: a picture on the glass, not that glass's reflection. GPL
-// renders that view 2:1, twice as tall as this mirror, so the picture is too, and the virtual
-// mirror shows its middle. Its aim and zoom are the virtual mirror's.
+// THE CAR'S OWN GLASSES SHOW THE SAME PICTURE, FLAT, as they show GPL's one rear view in mirrorMode
+// -1. The first picture captured in a frame is copied over the whole of mirror.mip and both eyes
+// draw the car with it, so the glasses carry one 2D image with no difference between the eyes: each
+// eye's own picture belongs to where the virtual mirror hangs, and on a glass somewhere else it
+// gives the reflection a wrong depth. The glasses read their parts of it through the UVs they were
+// authored with. GPL renders that view 2:1, twice as tall as this mirror, so the picture is too,
+// and the virtual mirror shows its middle. Its aim and zoom are the virtual mirror's.
 //
 // WHERE IT HANGS. MirrorAim::ahead, up and right, metres along the car's axes from the driver's
 // seated eye: GPL's cockpit eye, which differs per car, plus the car's camera position
@@ -70,12 +72,17 @@ void virtualMirrorPictureSize(const MirrorAim& aim, float focal, int maxWidth, i
 // picture at the top left of the framebuffer bound now goes into slot `slot`'s texture. Roglv2's
 // queued polygons must have been flushed.
 void virtualMirrorCapture(int slot, int width, int height);
-// Whether mirror.mip holds slot `slot`'s latest picture.
-bool virtualMirrorInCar(int slot);
-// Puts slot `slot`'s picture into mirror.mip for the car's own glasses; nothing when it is there
-// already or the slot has none. Roglv2's queued polygons must have been flushed: they may still
-// sample the picture it replaces.
+// A new stereo frame: the next picture captured goes into mirror.mip.
+void virtualMirrorNewFrame();
+// After slot `slot` was captured: puts its picture into mirror.mip for the car's own glasses,
+// unless a picture captured earlier in this frame is there, which both eyes then share. Roglv2's
+// queued polygons must have been flushed: they may still sample the picture it replaces.
 void virtualMirrorShowInCar(int slot);
+// Whether mirror.mip holds one of the pictures.
+bool virtualMirrorInCar();
+// For a pass that captures none: puts slot 0's picture into mirror.mip, or slot 1's when 0 has
+// none. Roglv2's queued polygons must have been flushed, as for virtualMirrorShowInCar.
+void virtualMirrorKeepInCar();
 // Every other bitmapDraw's destination: a write to mirror.mip replaces the picture there.
 void virtualMirrorNoteWrite(int bitmap);
 
