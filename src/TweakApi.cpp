@@ -222,7 +222,14 @@ bool applyMirror(const TweakCommand& command) {
         clearRefusal();
         return true;
     }
-    if (command.action == TweakAction::Toggle && command.axis == TweakAxis::Page) {
+    // The virtual mirror is the only one, so A, which steps between the car's glasses, steps
+    // between its pages instead, and B is left without a job.
+    bool pageToggle = command.action == TweakAction::Toggle && command.axis == TweakAxis::Page;
+    if (mirrorConfigVirtual()) {
+        if (pageToggle) return false;
+        pageToggle = command.action == TweakAction::SelectNext;
+    }
+    if (pageToggle) {
         int32_t next = mirrorNextPage();
         if (next == mirrorPage()) return false;
         g_mirrorPage = next;
@@ -861,11 +868,13 @@ const TweakBinding kMirrorBindings[] = {
      "to its built-in place and size"},
     {TweakTarget::Mirror, TweakInputAxis::None, TweakInputButton::Primary,
      TweakInputButton::None, TweakAxis::None, TweakAction::SelectNext, TweakMode::Absolute,
-     1.0f, "A or X: next mirror -- all of them together, then each one in turn"},
+     1.0f,
+     "A or X: next mirror -- all of them together, then each one in turn; with the virtual mirror, "
+     "switch between aiming it, placing it, and placing your car in it"},
     {TweakTarget::Mirror, TweakInputAxis::None, TweakInputButton::Secondary,
      TweakInputButton::None, TweakAxis::Page, TweakAction::Toggle, TweakMode::Absolute, 1.0f,
-     "B or Y: switch between aiming the mirror, placing the virtual mirror, and placing your car "
-     "in it"},
+     "B or Y: switch between aiming the mirrors and placing your car in them (the car's own "
+     "mirrors only)"},
 };
 
 const TweakBinding kHudElementBindings[] = {

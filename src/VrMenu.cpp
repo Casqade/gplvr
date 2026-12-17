@@ -139,7 +139,9 @@ constexpr int kMenuCanvasWidth = 1024;
 // kPanelHeight, so the panel grows with it rather than squeezing the same picture; that is the
 // property to keep when rows are added again. 640 is nine lines at about 62 px each.
 constexpr int kMenuCanvasHeight = 640;
-constexpr int kStripCanvasWidth = 1024;
+// As wide as the panel's texture allows, for the mirror setup's readouts with a glass's name in
+// them.
+constexpr int kStripCanvasWidth = 1280;
 // Tall enough for the readout AND the mode's whole control list under it. A driver inside a
 // tweak mode cannot see the menu's help line, and leaving the mode to read what the buttons do
 // is exactly the trip the list exists to save.
@@ -151,7 +153,7 @@ static_assert(kMenuCanvasWidth <= kMenuPanelWidth && kMenuCanvasHeight <= kMenuP
 
 // Font sizes in canvas pixels. The menu's body has to fit "Save mirror aim" in the label
 // column and the small size has to fit the longest help line across the title band; the
-// strip's has to fit its whole readout across 1024.
+// strip's has to fit its whole readout across 1280.
 constexpr int kMenuBodyPixels = 30;
 constexpr int kMenuSmallPixels = 19;
 constexpr int kStripBodyPixels = 36;
@@ -183,7 +185,8 @@ constexpr float kPanelHeight = kPanelWidth * static_cast<float>(kMenuCanvasHeigh
 
 // The tweak modes replace the panel with a strip, because a panel in front of the glasses
 // while the glasses are being aimed is the one place it must not be.
-constexpr float kStripWidth = 0.44f;
+// 0.44 m per 1024 canvas pixels, the text's size since the strip was made.
+constexpr float kStripWidth = 0.55f;
 constexpr float kStripHeight = kStripWidth * static_cast<float>(kStripCanvasHeight) /
                                static_cast<float>(kStripCanvasWidth);
 constexpr float kStripDrop = 0.22f;  // metres below the panel's centre
@@ -1476,22 +1479,31 @@ const Options& optionDefaults();
 // panel, wherever it is and however big; mirror setup hangs it where the fixed panel hangs by
 // default (vrHudSeat as shipped, whatever the driver has moved theirs to), so all three read the
 // same way: big, below the eyes and turned up toward them, clear of the glasses. The texel size
-// is the panel's, or the strip canvas's when Pribluda has drawn no panel. False when there is
+// is the panel's, and `widthMetres` the placement's width. Mirror setup's and camera position's
+// quad is instead kStripCanvasWidth texels across, as tall as the panel's shape makes 1024 of them
+// (the strip canvas's height when Pribluda has drawn no panel), and wider than the placement by
+// the same 1280 / 1024, so its text keeps its size and the long readouts fit. False when there is
 // no such place -- a Pribluda mode with the panel out of the headset -- and the mode falls back
 // to the strip under the menu's place.
 bool tweakPanelPlacement(const HudPlacement*& placement, int32_t& space, int& texelWidth,
-                         int& texelHeight) {
+                         int& texelHeight, float& widthMetres) {
     bool sized =
         pribludaPanelSize(texelWidth, texelHeight) && texelWidth > 0 && texelHeight > 0;
     // Camera position hangs where mirror setup does, for the same reason: what is being
     // adjusted is the world in front of the driver, and the quad must stay out of it.
     if (g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak) {
-        if (!sized) {
-            texelWidth = kStripCanvasWidth;
-            texelHeight = kStripCanvasHeight;
+        int height = kStripCanvasHeight;
+        if (sized) {
+            height = kMenuCanvasWidth * texelHeight / texelWidth;
+            if (height < 64) height = 64;
+            if (height > kMenuPanelHeight) height = kMenuPanelHeight;
         }
+        texelWidth = kStripCanvasWidth;
+        texelHeight = height;
         placement = &optionDefaults().vrHudSeat;
         space = kMenuSpaceSeat;
+        widthMetres = placement->width * static_cast<float>(kStripCanvasWidth) /
+                      static_cast<float>(kMenuCanvasWidth);
         return true;
     }
     if ((g_state.mode != Mode::HudTweak && g_state.mode != Mode::PanelTweak) || !sized)
@@ -1499,11 +1511,13 @@ bool tweakPanelPlacement(const HudPlacement*& placement, int32_t& space, int& te
     if (hudLayer() == 1) {
         placement = &g_options.vrHudHead;
         space = kMenuSpaceView;
+        widthMetres = placement->width;
         return true;
     }
     if (hudLayer() == 2) {
         placement = &g_options.vrHudSeat;
         space = kMenuSpaceSeat;
+        widthMetres = placement->width;
         return true;
     }
     return false;
@@ -1514,7 +1528,8 @@ bool hudQuadPlacement(Vec3& offset, Quat& turn, float& widthMetres, float& heigh
     int                 texelWidth = 0;
     int                 texelHeight = 0;
     const HudPlacement* placement = nullptr;
-    if (!tweakPanelPlacement(placement, space, texelWidth, texelHeight)) return false;
+    if (!tweakPanelPlacement(placement, space, texelWidth, texelHeight, widthMetres))
+        return false;
 
     // The producer publishes hudUp as MINUS the placement's `down`, so the sign is taken
     // from there rather than from the option's name.
@@ -1532,7 +1547,6 @@ bool hudQuadPlacement(Vec3& offset, Quat& turn, float& widthMetres, float& heigh
 
     offset = {right, up, -ahead};
     turn = {cy * sp, sy * cp, -sy * sp, cy * cp};
-    widthMetres = placement->width;
     heightMetres = widthMetres * static_cast<float>(texelHeight) /
                    static_cast<float>(texelWidth);
     return true;
@@ -1545,7 +1559,8 @@ Surface hudPanelSurface() {
     int                 texelHeight = 0;
     int32_t             space = kMenuSpaceSeat;
     const HudPlacement* placement = nullptr;
-    if (!tweakPanelPlacement(placement, space, texelWidth, texelHeight)) return surface;
+    float               width = 0.0f;
+    if (!tweakPanelPlacement(placement, space, texelWidth, texelHeight, width)) return surface;
 
     Vec3 spacePosition;
     Quat spaceOrientation;
@@ -1587,7 +1602,6 @@ Surface hudPanelSurface() {
     const Vec3 centre = add(spacePosition, offset);
     const Quat orientation = multiply(spaceOrientation, quadTurn);
 
-    const float width = placement->width;
     const float height =
         width * static_cast<float>(texelHeight) / static_cast<float>(texelWidth);
 
@@ -1608,7 +1622,8 @@ Surface pointerSurface() { return drawnSurface(); }
 
 // The canvas the mode's content is laid out in. HUD tweak's follows the HUD panel's own
 // shape, because its quad is placed over that panel and a canvas of a different aspect
-// would stretch the readout across it.
+// would stretch the readout across it. Mirror setup's and camera position's is their quad's own
+// texel size.
 void canvasSizeFor(int& width, int& height) {
     if (g_state.mode == Mode::Menu || g_state.mode == Mode::Confirm ||
         g_state.mode == Mode::Reset || g_state.mode == Mode::Help) {
@@ -1620,7 +1635,13 @@ void canvasSizeFor(int& width, int& height) {
     int                 panelHeight = 0;
     int32_t             space = kMenuSpaceSeat;
     const HudPlacement* placement = nullptr;
-    if (tweakPanelPlacement(placement, space, panelWidth, panelHeight)) {
+    float               widthMetres = 0.0f;
+    if (tweakPanelPlacement(placement, space, panelWidth, panelHeight, widthMetres)) {
+        if (g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak) {
+            width = panelWidth;
+            height = panelHeight;
+            return;
+        }
         width = kMenuCanvasWidth;
         height = kMenuCanvasWidth * panelHeight / panelWidth;
         if (height < 64) height = 64;
@@ -3891,7 +3912,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
                 add("Pick another Mirrors mode to aim the mirror");
             } else {
                 add("%s: switch between mirror aim, position and player car reflection",
-                    controlName(kInputSecondary));
+                    controlName(kInputPrimary));
             }
             if (tweakPage(TweakTarget::Mirror) == kMirrorPageCar && !mirrorOwnCar())
                 add(virtualOne
@@ -3977,7 +3998,9 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
     int                 placedHeight = 0;
     int32_t             placedSpace = kMenuSpaceSeat;
     const HudPlacement* placed = nullptr;
-    if (tweakMode() && tweakPanelPlacement(placed, placedSpace, placedWidth, placedHeight)) {
+    float               placedMetres = 0.0f;
+    if (tweakMode() &&
+        tweakPanelPlacement(placed, placedSpace, placedWidth, placedHeight, placedMetres)) {
         const int selected = pribludaElementSelected();
         for (int element = 0; g_state.mode == Mode::HudTweak &&
                               element < pribludaElementCount();
