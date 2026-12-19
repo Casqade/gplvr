@@ -386,7 +386,7 @@ TweakRange hudElementRange(TweakAxis axis, int32_t index) {
             range.step = 0.05f;
             range.current = text;
             range.defaultValue = text;
-            range.unit = "x the panel's text";
+            range.unit = "x default scale";
             return range;
         }
         const float width = pribludaDashWidth();
@@ -894,7 +894,7 @@ const TweakBinding kHudElementBindings[] = {
     {TweakTarget::HudElement, TweakInputAxis::StickY, TweakInputButton::None,
      TweakInputButton::Trigger, TweakAxis::Size, TweakAction::None, TweakMode::Rate, 1.0f,
      "UNDECIDED -- trigger held: stick forward/back widens/narrows the dash readout, or makes the "
-     "selected damage table bigger/smaller"},
+     "selected damage table or track map bigger/smaller"},
     {TweakTarget::HudElement, TweakInputAxis::StickX, TweakInputButton::None,
      TweakInputButton::None, TweakAxis::X, TweakAction::None, TweakMode::Rate, 1.0f,
      "stick left and right moves the selected readout"},

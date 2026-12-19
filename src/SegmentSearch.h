@@ -7,6 +7,10 @@
 
 namespace gplvr {
 
+// GPL's physics segments, 360 words per row. Valid while rendering this track.
+constexpr int kSegmentRowWords = 360;
+const float* trackSegmentRows(int& count);
+
 // sub_460B40(hint, &out, x, y, z): out[0] the dlong, out[1] the dlat, out[2] the z passed in.
 // Returns the segment index the search settled on.
 using WalkSegmentFn = int(__cdecl*)(int hint, int* out, int x, int y, int z);

@@ -42,6 +42,8 @@ namespace gplvr {
 
 // Saved damage display for both render paths, independent of pribluda.dll.
 int pribludaReadDamageShow();
+bool pribludaMapEnabled();
+void pribludaMapBox(int width, int height, int& x, int& y, int& side);
 
 // IS PRIBLUDA THERE AT ALL. Three answers and not two, because pribluda.dll is loaded by
 // gpl_rasterBegin long after gplvr attaches: until a frame has been presented, "no module"

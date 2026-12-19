@@ -11,7 +11,6 @@ namespace {
 
 constexpr uintptr_t kSegmentCount = 0x006AFB08;
 constexpr uintptr_t kSegmentTable = 0x006AEA1C;  // float rows: +4 start m, +12 scale, +16 length
-constexpr int       kSegmentRowWords = 360;      // 1440 bytes a row
 
 // GPL'S OWN CONTAINMENT ANSWER, which its search asks for and then throws away.
 //
@@ -105,15 +104,22 @@ int placementOf(int segment, int x, int y) {
 // crosses a boundary and cannot move by four unless the DLONG moved by four segments' worth. It
 // therefore still follows a camera cut, a car reset or a lap crossing exactly, because those move
 // the dlong; what it cannot do is invent a jump the dlong did not make.
-int segmentForDlong(float metres) {
+const float* trackSegmentRows(int& count) {
     // Through rebase: the table pointer is dereferenced and then indexed by up to 4096 rows of
     // 1440 bytes, so a global belonging to another link reads megabytes away from anything.
     uintptr_t countAt = rebase(kSegmentCount);
     uintptr_t tableAt = rebase(kSegmentTable);
-    if (!countAt || !tableAt) return -1;
-    int          count = *reinterpret_cast<const int*>(countAt);
+    count = 0;
+    if (!countAt || !tableAt) return nullptr;
+    count = *reinterpret_cast<const int*>(countAt);
     const float* table = *reinterpret_cast<const float* const*>(tableAt);
-    if (count <= 0 || count > 4096 || !table) return -1;
+    return count > 0 && count <= 4096 ? table : nullptr;
+}
+
+int segmentForDlong(float metres) {
+    int count = 0;
+    auto table = trackSegmentRows(count);
+    if (!table) return -1;
 
     int low = 0;
     int high = count - 1;

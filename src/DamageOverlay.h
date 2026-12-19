@@ -62,10 +62,8 @@ void damageOverlaySample();
 // From the bgSleep hook (TaskRate.cpp), on the sim thread: apply the edits that are waiting.
 void damageSimTick();
 
-// Flat mode: draw the table onto the finished frame, before the game presents, with the game's
-// GL context current. Placed and sized by flatDamageOverlayX, Y and Size. Inert in VR, with
-// flatDamageOverlay off, and outside the driving screen.
-void damageOverlayDrawFlat();
+// Flat mode shares one saved GL state for the damage table and circuit map.
+void drawFlatWidgets();
 
 // The table on the Pribluda panel, top-left corner at (x, y) texels from the panel's top-left, in
 // a font of `fontPixels`. The caller has the panel bound and its GL state saved; this sets its own

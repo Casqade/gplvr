@@ -4,6 +4,7 @@
 #include "baked_gpl/BakedPass.h"
 #include "baked_gpl/TrackBake.h"
 #include "DamageOverlay.h"
+#include "TrackMap.h"
 #include "DataRebase.h"
 #include "DrawnMarks.h"
 #include "FlatFrames.h"
@@ -1647,9 +1648,9 @@ int __cdecl screenDisplayHook(void* surface) {
     //
     bool background = !keepDrawingWhileUnfocused() && !windowHasFocus();
 
-    // Flat mode's damage table, over the finished frame in whatever framebuffer it is in (the
-    // window's, or FlatTarget's until the swap). VR shows it on the Pribluda panel instead.
-    damageOverlayDrawFlat();
+    // The damage table and map share a pass on the window or off-screen flat target.
+    drawFlatWidgets();
+    trackMapEndFrame();
 
     // Every stampDraw of the frame has been issued, so anything the fast text path still has
     // batched is drawn now -- before roglv2 presents, and after everything GPL drew over it.
@@ -1897,6 +1898,7 @@ void __cdecl sceneRenderHook(void* params) {
     // per half of the buffer. It returns false if it could not build the eye targets,
     // and then we render normally -- a failed stereo setup must never cost you the game.
     g_lastSceneParams = params;
+    if (!windowInFrontEnd() && pribludaMapEnabled()) trackMapSample(scene);
 
     // The HUD's twenty drawDebugText calls come AFTER this returns, inline in
     // gpl_simFrameRender, so this is where last frame's recording is dropped -- and

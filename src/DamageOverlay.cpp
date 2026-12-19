@@ -2,6 +2,7 @@
 
 #include "CodeProbe.h"
 #include "DamagePhysics.h"
+#include "TrackMap.h"
 #include "FlatTarget.h"
 #include "Hooks.h"
 #include "Log.h"
@@ -841,11 +842,27 @@ bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeig
     return width > 0;
 }
 
-void damageOverlayDrawFlat() {
+void trackMapDrawPanel(const GlFunctions& gl, int width, int height) {
+    if (!glUsable(gl)) return;
+    int x, y, side;
+    pribludaMapBox(width, height, x, y, side);
+    gl.viewport(0, 0, width, height);
+    gl.matrixMode(GL_PROJECTION);
+    gl.loadIdentity();
+    gl.ortho(0.0, width, height, 0.0, -1.0, 1.0);
+    gl.matrixMode(GL_MODELVIEW);
+    gl.loadIdentity();
+    plainState(gl);
+    gl.disable(GL_BLEND);
+    trackMapDraw(gl, width, height, x, y, side);
+}
+
+void drawFlatWidgets() {
     State& s = g_state;
-    if (g_options.vr || !g_options.flatDamageOverlay || !s.live) return;
+    if (g_options.vr) return;
     static int show = pribludaReadDamageShow();
-    if (!show) return;
+    bool damage = g_options.flatDamageOverlay && s.live && show;
+    if (!damage && !trackMapReady()) return;
     bool full = show == 2;
     GlFunctions gl;
     if (!glResolve(gl) || !glUsable(gl)) return;
@@ -881,7 +898,7 @@ void damageOverlayDrawFlat() {
     float h = 0.0f;
     float left = 0.0f;
     float top = 0.0f;
-    if (vrTextEnsure(gl, kVrTextOverlay, font) && tableSize(kVrTextOverlay, full, w, h)) {
+    if (damage && vrTextEnsure(gl, kVrTextOverlay, font) && tableSize(kVrTextOverlay, full, w, h)) {
         // Kept on the frame, so 1, 1 is the bottom-right corner at any size. A line whose left end
         // is off the frame would not be drawn at all: glRasterPos refuses a clipped position.
         left = g_options.flatDamageOverlayX * width;
@@ -892,6 +909,7 @@ void damageOverlayDrawFlat() {
         if (top < 0.0f) top = 0.0f;
         drawTable(gl, kVrTextOverlay, left, top, 0.45f, full, w, h);
     }
+    if (trackMapReady()) trackMapDrawPanel(gl, width, height);
 
     gl.matrixMode(GL_MODELVIEW);
     gl.popMatrix();

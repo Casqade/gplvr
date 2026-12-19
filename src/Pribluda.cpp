@@ -1,6 +1,7 @@
 #include "Pribluda.h"
 
 #include "DamageOverlay.h"
+#include "TrackMap.h"
 #include "FrameBudget.h"
 #include "GlInterop.h"
 #include "Hooks.h"
@@ -177,12 +178,16 @@ constexpr const char* kDefaultLayout =
     "; VR and flat (when flatDamageOverlay = 1): show = 0 off, 1 driving effects, 2 full.\r\n"
     "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner, size its\r\n"
     "; text against the other widgets', 0.5 to 4.\r\n"
-    "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n";
+    "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n"
+    "\r\n[map]\r\n"
+    "; Full circuit in VR and flat mode. X/Y position, size 1 = 30% of the shorter side.\r\n"
+    "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n";
 
 // gplvr's own widget on the panel, the damage table (DamageOverlay.h). It is not pribluda's, so it
 // has no field in pribluda's config: its show flag is gplvr's, and its place is where a file
 // written before it existed would not have one, so it gets this one until the layout is saved.
 constexpr int    kPanelDamage = -2;
+constexpr int    kPanelMap = -3;
 constexpr double kDamageDefaultX = 0.0225;
 constexpr double kDamageDefaultY = 0.6000;
 constexpr double kDamageDefaultSize = 1.5;
@@ -238,6 +243,8 @@ struct Layout {
     Override dash;
     Fraction dashWidth;
     Override damage;
+    Override circuit;
+    double   mapSize = 1;
     double   damageSize = kDamageDefaultSize;  // its text, in the panel's own text size
 };
 
@@ -315,6 +322,7 @@ int g_panelBoxSizes[kBoxSizeCount] = {};
 // The damage table's show flag, gplvr's own (pribluda has none for it), and the size its last
 // draw measured in panel texels, for the layout mode's outline.
 unsigned char g_damageShow = 1;
+unsigned char g_mapShow = 0;
 int           g_damageWidth = 0;
 int           g_damageHeight = 0;
 
@@ -400,6 +408,20 @@ Fraction readFraction(const char* section, const char* key) {
     return f;
 }
 
+Fraction mapFraction(const char* key, double fallback, double low, double high) {
+    Fraction f = readFraction("map", key);
+    if (!f.set || !(f.value >= low && f.value <= high)) return {true, fallback};
+    return f;
+}
+
+void loadMap() {
+    g_layout.circuit.show = readInt("map", "show") != 0;
+    g_layout.circuit.x = mapFraction("X", 0.8, 0, 1);
+    g_layout.circuit.y = mapFraction("Y", 0.05, 0, 1);
+    g_layout.mapSize = mapFraction("size", 1, 0.5, 4).value;
+    g_mapShow = g_layout.circuit.show ? 1 : 0;
+}
+
 // The damage table's text size as the file has it, or the default for a file without the line.
 double readDamageSize() {
     Fraction size = readFraction("damage", "size");
@@ -462,6 +484,7 @@ void loadLayout() {
     if (!g_layout.damage.x.set) g_layout.damage.x = {true, kDamageDefaultX};
     if (!g_layout.damage.y.set) g_layout.damage.y = {true, kDamageDefaultY};
     g_layout.damageSize = readDamageSize();
+    loadMap();
 
     g_layout.present = true;
     logf("pribluda: panel layout read from %s -- positions are fractions of the panel",
@@ -710,6 +733,7 @@ void setInt(unsigned char* config, int offset, int value) {
 // pribluda's own show flag for a panel (-1 for the dash), or null before bind(). The damage
 // table's is gplvr's.
 unsigned char* liveShow(int panel) {
+    if (panel == kPanelMap) return &g_mapShow;
     if (panel == kPanelDamage) return &g_damageShow;
     if (!g_prib.config) return nullptr;
     unsigned char* config = static_cast<unsigned char*>(g_prib.config);
@@ -717,6 +741,7 @@ unsigned char* liveShow(int panel) {
 }
 
 int& layoutShow(int panel) {
+    if (panel == kPanelMap) return g_layout.circuit.show;
     if (panel == kPanelDamage) return g_layout.damage.show;
     return panel < 0 ? g_layout.dash.show : g_layout.panel[panel].show;
 }
@@ -736,7 +761,7 @@ bool setLiveShow(int panel, int show) {
     unsigned char value = panel == kPanelDamage && show == 2 ? 2 : (show ? 1 : 0);
     if (*flag == value) return false;
     *flag = value;
-    if (panel == kPanelDamage) return true;
+    if (panel == kPanelDamage || panel == kPanelMap) return true;
     unsigned char* config = static_cast<unsigned char*>(g_prib.config);
     if (value && isBoard(panel) && config[kOffOverlayBoards]) {
         for (int board : kBoardPanels) {
@@ -853,6 +878,7 @@ constexpr Element kElements[] = {
     {"fps", 6, 5, 4, -1, -1},
     {"dash", -1, -1, -1, -1, -1},
     {"damage", kPanelDamage, -1, -1, -1, -1},
+    {"track map", kPanelMap, -1, -1, -1, -1},
 };
 constexpr int kElementCount = sizeof(kElements) / sizeof(kElements[0]);
 constexpr int kPanelTyres = 1;
@@ -902,6 +928,9 @@ bool elementPosition(int element, Fraction*& x, Fraction*& y) {
     if (panel == kPanelDamage) {
         x = &g_layout.damage.x;
         y = &g_layout.damage.y;
+    } else if (panel == kPanelMap) {
+        x = &g_layout.circuit.x;
+        y = &g_layout.circuit.y;
     } else if (panel < 0) {
         x = &g_layout.dash.x;
         y = &g_layout.dash.y;
@@ -941,6 +970,11 @@ bool elementSelectable(int element) {
 // the tallest of its three boxes.
 bool elementBox(int element, int width, int height, Box& box) {
     const Element& e = kElements[element];
+    if (e.panel == kPanelMap) {
+        pribludaMapBox(width, height, box.x, box.y, box.width);
+        box.height = box.width;
+        return true;
+    }
     if (e.panel == kPanelDamage) {
         Fraction* x = nullptr;
         Fraction* y = nullptr;
@@ -1042,7 +1076,7 @@ bool startStateChanged() {
         unsigned char* flag = liveShow(panel);
         if (show != kUnset && flag && (*flag ? 1 : 0) != show) return true;
     }
-    return g_damageShow != g_layout.damage.show;
+    return g_damageShow != g_layout.damage.show || g_mapShow != g_layout.circuit.show;
 }
 
 // WritePrivateProfileString replaces each value in place, so the file's comments and order
@@ -1072,6 +1106,11 @@ void saveLayout() {
     _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.damageSize);
     writeValue("damage", "size", size, written, failed, error);
     writeShow("damage", "show", kPanelDamage, written, failed, error);
+    writeFraction("map", "X", g_layout.circuit.x, written, failed, error);
+    writeFraction("map", "Y", g_layout.circuit.y, written, failed, error);
+    _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.mapSize);
+    writeValue("map", "size", size, written, failed, error);
+    writeShow("map", "show", kPanelMap, written, failed, error);
     g_tweak.moved = false;
     if (failed) {
         logf("pribluda: %d of %d HUD values could not be written to %s (error %lu) -- the "
@@ -1190,6 +1229,24 @@ void drawDamage(const GlFunctions& gl, int width, int height) {
 }
 
 }  // namespace
+
+bool pribludaMapEnabled() {
+    if (!g_options.vr && !g_layoutPath[0]) {
+        pathsOwnFile(g_layoutPath, sizeof(g_layoutPath), kLayoutFile);
+        loadMap();
+    }
+    return g_mapShow && (!g_options.vr || hudLayer() != 0);
+}
+
+void pribludaMapBox(int width, int height, int& x, int& y, int& side) {
+    int limit = width < height ? width : height;
+    side = static_cast<int>(limit * 0.30 * g_layout.mapSize + 0.5);
+    if (side > limit) side = limit;
+    x = toPixels(g_layout.circuit.x, width);
+    y = toPixels(g_layout.circuit.y, height);
+    if (x > width - side) x = width - side;
+    if (y > height - side) y = height - side;
+}
 
 int pribludaReadDamageShow() {
     char path[MAX_PATH] = {};
@@ -1320,6 +1377,7 @@ void pribludaDrawHud() {
         // gplvr's own widget, after pribluda's passes so it sits over them, and before the
         // outline, which is drawn round what it measured.
         drawDamage(gl, width, height);
+        if (g_mapShow && trackMapReady()) trackMapDrawPanel(gl, width, height);
 
         // After the swap back, so g_panelBoxSizes holds what this draw measured.
         frameBudgetSwitch(kSpanPanelOutline);
@@ -1530,6 +1588,9 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
         fileY = readFraction("damage", "Y");
         if (!fileX.set) fileX = {true, kDamageDefaultX};
         if (!fileY.set) fileY = {true, kDamageDefaultY};
+    } else if (panel == kPanelMap) {
+        fileX = mapFraction("X", 0.8, 0, 1);
+        fileY = mapFraction("Y", 0.05, 0, 1);
     } else if (panel < 0) {
         fileX = readFraction("dash", "X");
         fileY = readFraction("dash", "Y");
@@ -1548,12 +1609,17 @@ bool pribludaElementReset(int element) {
     float y = 0.0f;
     if (!pribludaElementFilePosition(element, x, y)) return false;
     bool moved = pribludaElementSetPosition(element, x, y);
+    if (kElements[element].panel == kPanelMap)
+        return pribludaElementSetTextSize(element, static_cast<float>(
+                   mapFraction("size", 1, 0.5, 4).value)) || moved;
     bool sized = pribludaElementTextSize(element) >= 0.0f &&
                  pribludaElementSetTextSize(element, static_cast<float>(readDamageSize()));
     return moved || sized;
 }
 
 float pribludaElementTextSize(int element) {
+    if (element >= 0 && element < kElementCount && kElements[element].panel == kPanelMap)
+        return static_cast<float>(g_layout.mapSize);
     if (element < 0 || element >= kElementCount || kElements[element].panel != kPanelDamage)
         return -1.0f;
     return static_cast<float>(g_layout.damageSize);
@@ -1564,8 +1630,9 @@ bool pribludaElementSetTextSize(int element, float size) {
     double value = size < kDamageMinSize ? kDamageMinSize
                    : size > kDamageMaxSize ? kDamageMaxSize
                                            : static_cast<double>(size);
-    if (static_cast<float>(value) == static_cast<float>(g_layout.damageSize)) return false;
-    g_layout.damageSize = value;
+    double& scale = kElements[element].panel == kPanelMap ? g_layout.mapSize : g_layout.damageSize;
+    if (static_cast<float>(value) == static_cast<float>(scale)) return false;
+    scale = value;
     g_tweak.moved = true;
     return true;
 }
