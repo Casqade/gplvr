@@ -1807,6 +1807,36 @@ void __cdecl cameraBindHook(void* camera) {
     frameBudgetBindEnd(camera && scene && camera == scene->mirrorCamera);
 }
 
+static bool applyFlatHorizonLock(float orientation[9]) {
+    if (!(g_options.flatHorizonLock > 0 || g_options.flatReplayHorizonLock > 0) ||
+        windowInFrontEnd()) return false;
+    bool replay = gplReplayScreenShown();
+    float amount = replay ? g_options.flatReplayHorizonLock : g_options.flatHorizonLock;
+    if (!(amount > 0)) return false;
+
+    // Rotate the left and up columns around the camera's unchanged forward axis.
+    float leftZ = orientation[7], upZ = orientation[8];
+    if (leftZ * leftZ + upZ * upZ < 1e-8f) return false;
+    float roll = std::atan2(leftZ, upZ);
+    float correction = roll * (amount > 1 ? 1 : amount);
+    float c = std::cos(correction), s = std::sin(correction);
+    for (int i = 1; i < 9; i += 3) {
+        float left = orientation[i], up = orientation[i + 1];
+        orientation[i] = c * left - s * up;
+        orientation[i + 1] = s * left + c * up;
+    }
+    static float lastRoll[2] = {10, 10};
+    static int reports[2] = {};
+    if (reports[replay] < 12 && std::fabs(roll - lastRoll[replay]) > 0.01745f) {
+        ++reports[replay];
+        lastRoll[replay] = roll;
+        logf("flat horizon: %s roll %.2f -> %.2f deg",
+             replay ? "replay" : "driving", roll * 57.29578f,
+             std::atan2(orientation[7], orientation[8]) * 57.29578f);
+    }
+    return true;
+}
+
 void __cdecl sceneRenderHook(void* params) {
     frameBudgetSceneBegin();
     ++g_sceneHookCalls;
@@ -1899,7 +1929,8 @@ void __cdecl sceneRenderHook(void* params) {
     // to go back before we return, exactly as stereoRender does with what it borrows.
     float savedOrientation[9];
     std::memcpy(savedOrientation, scene->orientation, sizeof(savedOrientation));
-    const bool overridden = !g_options.vr && vrApplyLookOverride(scene->orientation);
+    bool levelled = !g_options.vr && applyFlatHorizonLock(scene->orientation);
+    bool overridden = !g_options.vr && vrApplyLookOverride(scene->orientation);
 
     // The widescreen field of view, on the flat path only. In VR the runtime's per-eye
     // fov wins and Stereo builds its own cameras, so there is nothing here to correct;
@@ -1920,7 +1951,7 @@ void __cdecl sceneRenderHook(void* params) {
     if (g_options.vr) replayPanelNoteScene();
 
     if (fovCorrected) scene->mainFov = savedFov;
-    if (overridden)
+    if (levelled || overridden)
         std::memcpy(scene->orientation, savedOrientation, sizeof(savedOrientation));
     frameBudgetSceneEnd();
 }
@@ -2656,6 +2687,10 @@ void loadOptions(const char* fileName) {
     g_options.vrHorizonLock = static_cast<float>(atof(text));
     GetPrivateProfileStringA("gplvr", "vrReplayHorizonLock", "1.0", text, sizeof(text), path);
     g_options.vrReplayHorizonLock = static_cast<float>(atof(text));
+    GetPrivateProfileStringA("gplvr", "flatHorizonLock", "0.0", text, sizeof(text), path);
+    g_options.flatHorizonLock = static_cast<float>(atof(text));
+    GetPrivateProfileStringA("gplvr", "flatReplayHorizonLock", "0.0", text, sizeof(text), path);
+    g_options.flatReplayHorizonLock = static_cast<float>(atof(text));
     g_options.vrHeadAudio = GetPrivateProfileIntA("gplvr", "vrHeadAudio", 1, path) != 0;
     GetPrivateProfileStringA("gplvr", "vrHeadAudioWidth", "1.0", text, sizeof(text), path);
     g_options.vrHeadAudioWidth = static_cast<float>(atof(text));
@@ -2986,6 +3021,8 @@ void loadOptions(const char* fileName) {
              ? "flat world frames are drawn off-screen and copied into the window at the swap; "
                "watch the `flat frame:` lines"
              : "flat world frames are drawn straight into the window");
+    logf("options: flatHorizonLock=%.2f flatReplayHorizonLock=%.2f",
+         g_options.flatHorizonLock, g_options.flatReplayHorizonLock);
     logf("options: flatDamageOverlay=%d flatDamageOverlayX=%.3f flatDamageOverlayY=%.3f "
          "flatDamageOverlaySize=%.2f (%s)",
          g_options.flatDamageOverlay ? 1 : 0, g_options.flatDamageOverlayX,

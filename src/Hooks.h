@@ -498,6 +498,10 @@ struct Options {
     // horizon level.
     float vrReplayHorizonLock = 1.0f;
 
+    // Flat mode removes roll only, preserving the camera's forward direction.
+    float flatHorizonLock = 0.0f;
+    float flatReplayHorizonLock = 0.0f;
+
     // Hear from the head instead of the driver's eye. In the cockpit, GPL's sound listener is
     // moved to the head's position and turned with it, so turning your head moves the other cars
     // between your ears; the car's own engine moves too. Pan only, as GPL computes it -- nothing
