@@ -113,6 +113,8 @@ inline constexpr GLenum kGlFramebufferComplete = 0x8CD5;
 inline constexpr GLenum kGlClampToEdge = 0x812F;
 inline constexpr GLenum kGlFramebufferBinding = 0x8CA6;
 inline constexpr GLenum kGlReadFramebufferBinding = 0x8CAA;
+inline constexpr GLenum kGlSampleBuffers = 0x80A8;
+inline constexpr GLenum kGlSamples = 0x80A9;
 
 struct GlFunctions {
     HMODULE                module = nullptr;

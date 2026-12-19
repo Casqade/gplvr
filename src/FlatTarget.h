@@ -26,6 +26,18 @@ namespace gplvr {
 // this, then the profiler's swap timer, then the driver.
 void flatTargetInstall();
 
+// Observe the window swap even if roglv2's GL check throws out of screenDisplay.
+struct FlatMenuSwapWatch {
+    explicit FlatMenuSwapWatch(bool enabled);
+    ~FlatMenuSwapWatch();
+
+    FlatMenuSwapWatch(const FlatMenuSwapWatch&) = delete;
+    FlatMenuSwapWatch& operator=(const FlatMenuSwapWatch&) = delete;
+
+private:
+    bool active;
+};
+
 // Bind the framebuffer for the next frame. Called right after the game presents, next to
 // menuScaleBeginFrame; inert unless `flatOffscreenFrame` is on and the engine is in a world
 // mode in flat mode.

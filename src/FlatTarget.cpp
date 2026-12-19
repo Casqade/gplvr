@@ -49,6 +49,10 @@ State g_state;
 using SwapBuffersFn = BOOL(WINAPI*)(HDC);
 SwapBuffersFn g_realSwapBuffers = nullptr;
 
+enum class MenuSwap { Idle, Waiting, Failed, Swapped };
+MenuSwap g_menuSwap = MenuSwap::Idle;
+DWORD g_swapError = 0;
+
 // Pointer comparison: every caller passes a literal.
 void reportState(const char* reason) {
     if (g_state.reason == reason) return;
@@ -224,10 +228,37 @@ void copyToWindow() {
 
 BOOL WINAPI swapBuffersThunk(HDC dc) {
     if (g_state.bound) copyToWindow();
-    return g_realSwapBuffers ? g_realSwapBuffers(dc) : FALSE;
+    BOOL ok = g_realSwapBuffers ? g_realSwapBuffers(dc) : FALSE;
+    if (g_menuSwap == MenuSwap::Waiting) {
+        if (!ok) g_swapError = GetLastError();
+        g_menuSwap = ok ? MenuSwap::Swapped : MenuSwap::Failed;
+    }
+    return ok;
 }
 
 }  // namespace
+
+FlatMenuSwapWatch::FlatMenuSwapWatch(bool enabled)
+    : active(enabled && g_realSwapBuffers && g_menuSwap == MenuSwap::Idle) {
+    if (active) g_menuSwap = MenuSwap::Waiting;
+}
+
+FlatMenuSwapWatch::~FlatMenuSwapWatch() {
+    if (!active) return;
+    static MenuSwap previous = MenuSwap::Idle;
+    static int reports = 8;
+    MenuSwap result = g_menuSwap;
+    g_menuSwap = MenuSwap::Idle;
+    if (result == previous || reports == 0) return;
+    previous = result;
+    --reports;
+    if (result == MenuSwap::Waiting)
+        logf("menu: screenDisplay ended without calling SwapBuffers");
+    else if (result == MenuSwap::Failed)
+        logf("menu: SwapBuffers failed (Win32 error %lu)", g_swapError);
+    else
+        logf("menu: SwapBuffers succeeded");
+}
 
 void flatTargetInstall() {
     HMODULE roglv2 = GetModuleHandleA("roglv2.dll");

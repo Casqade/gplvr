@@ -32,6 +32,9 @@ struct State {
     bool splitBinding = false;
     bool verifiedBinding = false;
     bool cleared = false;
+    bool useQuad = false;
+    int  errorReports = 8;
+    int  pathReports = 8;
 
     // The rectangle the front end occupies inside the window client area, top-left
     // origin -- the blit and the pointer are computed from these same four numbers, so
@@ -106,6 +109,101 @@ bool splitBindingWorks(const GlFunctions& gl, GLuint framebuffer) {
     gl.bindFramebuffer(kGlReadFramebuffer, 0);
     for (int i = 0; i < 16 && gl.getError() != GL_NO_ERROR; ++i) {}
     return took;
+}
+
+// roglv2 checks for a pending GL error just before SwapBuffers. Keep errors from
+// the copy local to it and separate them from errors already pending on entry.
+bool drainMenuErrors(const char* where) {
+    State& s = g_state;
+    for (int i = 0; i < 16; ++i) {
+        GLenum error = s.gl.getError();
+        if (error == GL_NO_ERROR) return i != 0;
+        if (s.errorReports > 0) {
+            --s.errorReports;
+            logf("menu: GL error 0x%04X %s", error, where);
+        }
+    }
+    return true;
+}
+
+// Called with the window bound for drawing. A multisampled window requires
+// equal rectangles for a normal framebuffer blit, even with a single-sample source.
+bool chooseWindowCopy() {
+    State& s = g_state;
+    constexpr GLenum kSampleBuffers = 0x80A8;
+    constexpr GLenum kSamples = 0x80A9;
+    GLint draw = -1;
+    GLint buffers = -1;
+    GLint samples = -1;
+    drainMenuErrors("before checking the window framebuffer");
+    s.gl.getIntegerv(kGlFramebufferBinding, &draw);
+    if (drainMenuErrors("checking the window framebuffer") || draw != 0) {
+        logf("menu: expected the window framebuffer for drawing, found %d", draw);
+        return false;
+    }
+    s.gl.getIntegerv(kSampleBuffers, &buffers);
+    s.gl.getIntegerv(kSamples, &samples);
+    bool failed = drainMenuErrors("checking the window's sample count");
+    s.useQuad = !failed && buffers > 0;
+    if (s.pathReports > 0) {
+        --s.pathReports;
+        logf("menu: window sample buffers %d, samples %d, using %s", buffers, samples,
+             s.useQuad ? "textured quad" : "scaled blit");
+    }
+    return true;
+}
+
+// The texture already has the selected menu filter and clamp-to-edge wrapping.
+// Both surfaces count rows from the bottom. The viewport places the full texture
+// at the exact pixel boundaries used by the pointer mapping.
+void drawMenuQuad(const State& s, int glDestY) {
+    const GlFunctions& gl = s.gl;
+    gl.pushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT | GL_POLYGON_BIT |
+                  GL_TEXTURE_BIT | GL_TRANSFORM_BIT | GL_VIEWPORT_BIT);
+    gl.viewport(s.destX, glDestY, s.destWidth, s.destHeight);
+    gl.matrixMode(GL_PROJECTION);
+    gl.pushMatrix();
+    gl.loadIdentity();
+    gl.matrixMode(GL_MODELVIEW);
+    gl.pushMatrix();
+    gl.loadIdentity();
+    gl.matrixMode(GL_TEXTURE);
+    gl.pushMatrix();
+    gl.loadIdentity();
+
+    gl.disable(GL_BLEND);
+    gl.disable(GL_ALPHA_TEST);
+    gl.disable(GL_DEPTH_TEST);
+    gl.disable(GL_STENCIL_TEST);
+    gl.disable(GL_CULL_FACE);
+    gl.disable(GL_LIGHTING);
+    gl.disable(GL_FOG);
+    gl.disable(GL_COLOR_LOGIC_OP);
+    gl.disable(GL_TEXTURE_1D);
+    gl.disable(GL_TEXTURE_GEN_S);
+    gl.disable(GL_TEXTURE_GEN_T);
+    gl.polygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    gl.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gl.enable(GL_TEXTURE_2D);
+    gl.bindTexture(GL_TEXTURE_2D, s.colour);
+    gl.texEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    gl.begin(GL_QUADS);
+    gl.texCoord2f(0.0f, 0.0f);
+    gl.vertex2f(-1.0f, -1.0f);
+    gl.texCoord2f(1.0f, 0.0f);
+    gl.vertex2f(1.0f, -1.0f);
+    gl.texCoord2f(1.0f, 1.0f);
+    gl.vertex2f(1.0f, 1.0f);
+    gl.texCoord2f(0.0f, 1.0f);
+    gl.vertex2f(-1.0f, 1.0f);
+    gl.end();
+
+    gl.popMatrix();
+    gl.matrixMode(GL_MODELVIEW);
+    gl.popMatrix();
+    gl.matrixMode(GL_PROJECTION);
+    gl.popMatrix();
+    gl.popAttrib();
 }
 
 void destroyFramebuffer() {
@@ -185,7 +283,7 @@ bool createFramebuffer(int width, int height) {
             logf("menu: this driver does not accept GL_READ_FRAMEBUFFER, so the front "
                  "end cannot be scaled into the window");
     }
-    if (!s.splitBinding) {
+    if (!s.splitBinding || !chooseWindowCopy()) {
         destroyFramebuffer();
         return false;
     }
@@ -366,6 +464,14 @@ void menuScaleBeginFrame() {
                  "640x480 in the corner of the window");
             return;
         }
+        const GlFunctions& gl = s.gl;
+        if (!gl.pushAttrib || !gl.popAttrib || !gl.pushMatrix || !gl.popMatrix ||
+            !gl.enable || !gl.disable || !gl.begin || !gl.end || !gl.vertex2f ||
+            !gl.texCoord2f || !gl.texEnvi || !gl.polygonMode || !gl.colorMask) {
+            s.gaveUp = true;
+            logf("menu: missing GL entry points for drawing the front-end texture");
+            return;
+        }
         s.resolved = true;
     }
 
@@ -462,14 +568,12 @@ void menuScaleEndFrameAndBlit() {
         return;
     }
 
-    GLboolean scissor = s.gl.isEnabled ? s.gl.isEnabled(GL_SCISSOR_TEST) : GL_FALSE;
-    if (scissor && s.gl.disable) s.gl.disable(GL_SCISSOR_TEST);
-
     s.gl.bindFramebuffer(kGlDrawFramebuffer, 0);
-    s.gl.bindFramebuffer(kGlReadFramebuffer, s.framebuffer);
-    s.gl.readBuffer(kGlColorAttachment0);
+    s.gl.pushAttrib(GL_SCISSOR_BIT | GL_COLOR_BUFFER_BIT);
+    s.gl.disable(GL_SCISSOR_TEST);
 
     if (s.destWidth < windowWidth || s.destHeight < windowHeight) {
+        s.gl.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         s.gl.clearColor(0.0f, 0.0f, 0.0f, 1.0f);
         s.gl.clear(GL_COLOR_BUFFER_BIT);
     }
@@ -477,16 +581,29 @@ void menuScaleEndFrameAndBlit() {
     // Both sides are GL framebuffers with a bottom-left origin, so the destination's y
     // is measured from the bottom while everything else here counts from the top.
     int glDestY = windowHeight - s.destY - s.destHeight;
-    s.gl.blitFramebuffer(0, 0, s.width, s.height, s.destX, glDestY,
-                         s.destX + s.destWidth, glDestY + s.destHeight,
-                         GL_COLOR_BUFFER_BIT,
-                         g_options.menuFilter == 2 ? GL_LINEAR : GL_NEAREST);
+    if (!s.useQuad) {
+        s.gl.bindFramebuffer(kGlReadFramebuffer, s.framebuffer);
+        s.gl.readBuffer(kGlColorAttachment0);
+        drainMenuErrors("before the scaled blit");
+        s.gl.blitFramebuffer(0, 0, s.width, s.height, s.destX, glDestY,
+                             s.destX + s.destWidth, glDestY + s.destHeight,
+                             GL_COLOR_BUFFER_BIT,
+                             g_options.menuFilter == 2 ? GL_LINEAR : GL_NEAREST);
+        // A driver override can affect the copy even when the query returned zero.
+        if (drainMenuErrors("from the scaled blit, switching to a textured quad"))
+            s.useQuad = true;
+    }
 
     // Unbind BEFORE naming GL_BACK: GL_BACK is not a valid read buffer for a framebuffer
     // object, so the other order raises INVALID_OPERATION.
     s.gl.bindFramebuffer(kGlReadFramebuffer, 0);
     s.gl.readBuffer(GL_BACK);
-    if (scissor && s.gl.enable) s.gl.enable(GL_SCISSOR_TEST);
+    if (s.useQuad) {
+        drainMenuErrors("before drawing the textured quad");
+        drawMenuQuad(s, glDestY);
+    }
+    s.gl.popAttrib();
+    drainMenuErrors(s.useQuad ? "drawing the textured quad" : "restoring the window buffers");
 }
 
 bool menuScaleMapClientPoint(POINT& point) {

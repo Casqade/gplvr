@@ -1662,8 +1662,11 @@ int __cdecl screenDisplayHook(void* surface) {
     QueryPerformanceCounter(&beforePresent);
     renderProfileSetInPresent(true);
     glTracePresent(false);
-    const int presented =
-        (!background && g_originalScreenDisplay) ? g_originalScreenDisplay(surface) : 0;
+    int presented = 0;
+    if (!background && g_originalScreenDisplay) {
+        FlatMenuSwapWatch watch(!g_options.vr && menuScaleActive());
+        presented = g_originalScreenDisplay(surface);
+    }
     glTracePresent(true);
     renderProfileSetInPresent(false);
     QueryPerformanceCounter(&afterPresent);
