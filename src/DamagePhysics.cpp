@@ -322,6 +322,10 @@ const char* damageBendRefusal() {
     return nullptr;
 }
 
+bool damageBendActual(int bend, float& value) {
+    return bend >= 0 && bend < kBendCount && !damageBendRefusal() && readBend(bend, value);
+}
+
 bool damageBendRead(int bend, float& value) {
     const Physics& p = g_physics;
     if (bend < 0 || bend >= kBendCount || damageBendRefusal()) return false;

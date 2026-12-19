@@ -174,6 +174,7 @@ constexpr const char* kDefaultLayout =
     "show = 1\r\nX =0.0290\r\nY =0.2270\r\nwidth = 0.95\r\n"
     "\r\n"
     "[damage]\r\n"
+    "; VR and flat (when flatDamageOverlay = 1): show = 0 off, 1 driving effects, 2 full.\r\n"
     "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner, size its\r\n"
     "; text against the other widgets', 0.5 to 4.\r\n"
     "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n";
@@ -455,10 +456,9 @@ void loadLayout() {
 
     // The damage table, with its default place when the file predates it. Saving the layout
     // writes the section in.
-    g_layout.damage.show = readInt("damage", "show");
+    g_layout.damage.show = pribludaReadDamageShow();
     g_layout.damage.x = readFraction("damage", "X");
     g_layout.damage.y = readFraction("damage", "Y");
-    if (g_layout.damage.show == kUnset) g_layout.damage.show = 1;
     if (!g_layout.damage.x.set) g_layout.damage.x = {true, kDamageDefaultX};
     if (!g_layout.damage.y.set) g_layout.damage.y = {true, kDamageDefaultY};
     g_layout.damageSize = readDamageSize();
@@ -733,7 +733,7 @@ bool isBoard(int panel) {
 bool setLiveShow(int panel, int show) {
     unsigned char* flag = liveShow(panel);
     if (!flag) return false;
-    unsigned char value = show ? 1 : 0;
+    unsigned char value = panel == kPanelDamage && show == 2 ? 2 : (show ? 1 : 0);
     if (*flag == value) return false;
     *flag = value;
     if (panel == kPanelDamage) return true;
@@ -752,7 +752,7 @@ bool setLiveShow(int panel, int show) {
 // when the layout is reset. A widget without a line keeps PRIBLUDA.INI's state.
 void applyStartState() {
     if (!g_layout.present) return;
-    g_damageShow = g_layout.damage.show ? 1 : 0;
+    setLiveShow(kPanelDamage, g_layout.damage.show);
     if (!g_prib.config) return;
     char text[256] = {};
     int  used = 0;
@@ -1030,8 +1030,8 @@ void writeShow(const char* section, const char* key, int panel, int& written, in
     int&           show = layoutShow(panel);
     unsigned char* flag = liveShow(panel);
     if (show == kUnset || !flag) return;
-    show = *flag ? 1 : 0;
-    writeValue(section, key, show ? " 1" : " 0", written, failed, error);
+    show = panel == kPanelDamage ? *flag : (*flag ? 1 : 0);
+    writeValue(section, key, show == 2 ? " 2" : (show ? " 1" : " 0"), written, failed, error);
 }
 
 // True when a widget with a `show` line is not in its start state: a hotkey or the VR menu
@@ -1042,7 +1042,7 @@ bool startStateChanged() {
         unsigned char* flag = liveShow(panel);
         if (show != kUnset && flag && (*flag ? 1 : 0) != show) return true;
     }
-    return (g_damageShow ? 1 : 0) != g_layout.damage.show;
+    return g_damageShow != g_layout.damage.show;
 }
 
 // WritePrivateProfileString replaces each value in place, so the file's comments and order
@@ -1183,13 +1183,20 @@ void drawDamage(const GlFunctions& gl, int width, int height) {
     int drawnWidth = 0;
     int drawnHeight = 0;
     if (damageOverlayDrawPanel(gl, width, height, x, y, font, g_options.vrHudBackdropOpacity,
-                               drawnWidth, drawnHeight)) {
+                               g_damageShow == 2, drawnWidth, drawnHeight)) {
         g_damageWidth = drawnWidth;
         g_damageHeight = drawnHeight;
     }
 }
 
 }  // namespace
+
+int pribludaReadDamageShow() {
+    char path[MAX_PATH] = {};
+    pathsOwnFile(path, sizeof(path), kLayoutFile);
+    UINT show = GetPrivateProfileIntA("damage", "show", 1, path);
+    return show <= 2 ? static_cast<int>(show) : 1;
+}
 
 void pribludaDrawHud() {
     settlePresence();
@@ -1563,8 +1570,14 @@ bool pribludaElementSetTextSize(int element, float size) {
     return true;
 }
 
+int pribludaElementShowMax(int element) {
+    return element >= 0 && element < kElementCount && kElements[element].panel == kPanelDamage
+               ? 2 : 1;
+}
+
 int pribludaElementShow(int element) {
     if (element < 0 || element >= kElementCount) return -1;
+    if (kElements[element].panel == kPanelDamage) return g_damageShow;
     unsigned char* flag = liveShow(kElements[element].panel);
     return flag ? (*flag ? 1 : 0) : -1;
 }

@@ -406,10 +406,10 @@ TweakRange hudElementRange(TweakAxis axis, int32_t index) {
         const int show = pribludaElementShow(element);
         range.exists = show >= 0;
         range.minimum = 0.0f;
-        range.maximum = 1.0f;
+        range.maximum = static_cast<float>(pribludaElementShowMax(element));
         range.rate = 0.0f;
         range.step = 1.0f;
-        range.current = show > 0 ? 1.0f : 0.0f;
+        range.current = show > 0 ? static_cast<float>(show) : 0.0f;
         range.defaultValue = 1.0f;
         range.unit = "";
         return range;
@@ -482,10 +482,11 @@ bool applyHudElement(const TweakCommand& command) {
             const int show = pribludaElementShow(element);
             if (show < 0)
                 return refuse("pribluda is not bound yet, so there is nothing to toggle");
-            const bool changed = pribludaElementSetShow(element, show ? 0 : 1);
+            int next = show < pribludaElementShowMax(element) ? show + 1 : 0;
+            bool changed = pribludaElementSetShow(element, next);
             if (changed) {
                 logf("tweak: HUD element '%s' is now %s", pribludaElementName(element),
-                     show ? "hidden" : "shown");
+                     next == 2 ? "full" : (next ? "shown" : "hidden"));
                 clearRefusal();
             }
             return changed;
@@ -511,7 +512,7 @@ bool applyHudElement(const TweakCommand& command) {
                    ? pribludaElementSetTextSize(element, value)
                    : pribludaSetDashWidth(value);
     if (command.axis == TweakAxis::Show)
-        return pribludaElementSetShow(element, value >= 0.5f ? 1 : 0);
+        return pribludaElementSetShow(element, static_cast<int>(value + 0.5f));
 
     // Position. A Delta or a Rate goes through the move, which keeps the element on the
     // panel in the direction it is travelling -- the arrow keys' rule, and it is the same
@@ -912,8 +913,7 @@ const TweakBinding kHudElementBindings[] = {
      1.0f, "A or X: select the next readout"},
     {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::Secondary,
      TweakInputButton::None, TweakAxis::Show, TweakAction::Toggle, TweakMode::Absolute,
-     1.0f, "UNDECIDED -- B or Y: hide or show the selected readout (hidden ones are crossed "
-           "out)"},
+     1.0f, "B or Y: hide or show the selected readout, or cycle damage off / driving / full"},
 };
 
 const TweakBinding kHudPanelBindings[] = {

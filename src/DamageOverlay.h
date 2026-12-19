@@ -72,7 +72,7 @@ void damageOverlayDrawFlat();
 // viewport and ortho. Reports the size it drew, which is what the layout mode outlines. False when
 // there is nothing to show (no record, not driving).
 bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeight, int x, int y,
-                            int fontPixels, float backdropOpacity, int& width, int& height);
+                            int fontPixels, float backdropOpacity, bool full, int& width, int& height);
 
 // -- the editor ---------------------------------------------------------------------------------
 //

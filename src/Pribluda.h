@@ -40,6 +40,9 @@
 
 namespace gplvr {
 
+// Saved damage display for both render paths, independent of pribluda.dll.
+int pribludaReadDamageShow();
+
 // IS PRIBLUDA THERE AT ALL. Three answers and not two, because pribluda.dll is loaded by
 // gpl_rasterBegin long after gplvr attaches: until a frame has been presented, "no module"
 // means "not yet" as readily as it means "not installed", and a menu that hid its rows on
@@ -132,10 +135,11 @@ bool pribludaElementReset(int element);
 float pribludaElementTextSize(int element);
 bool  pribludaElementSetTextSize(int element, float size);
 
-// The element's show flag in pribluda itself: 0 or 1, -1 before pribluda is bound. Setting it
+// Show is 0 or 1, with 2 for full damage, and -1 when unavailable. Setting it
 // is what the element's hotkey does, overlayBoards included, so it reaches the monitor, the
 // panel and the telemetry tick alike. saveLayout writes what is on as the start state of
 // every element the file has a `show` line for; one without a line keeps having none.
+int  pribludaElementShowMax(int element);
 int  pribludaElementShow(int element);
 bool pribludaElementSetShow(int element, int show);
 

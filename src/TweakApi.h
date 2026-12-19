@@ -76,7 +76,7 @@ enum class TweakAxis : int32_t {
     Depth,  // HudPanel and the virtual mirror, metres ahead
     Size,   // HudPanel and virtual mirror width in metres; HudElement: the damage table's text size when that is
             // the element, the dash's width as a fraction for every other
-    Show,   // 0 or 1, expressed as an axis so one setter covers it
+    Show,   // 0 off, 1 on, 2 full for the damage table
     CarOffset,  // Mirror, metres: the viewed car moved along its forward axis in the glass
     CarShown,   // Mirror, 0 or 1: the viewed car in the glass at all
     Page,       // Mirror: which page of mirror setup the controls work (tweakPage); Toggle steps it

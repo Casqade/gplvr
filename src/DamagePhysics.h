@@ -39,6 +39,8 @@ void damagePhysicsSample(uintptr_t car, bool suspensionUndamaged);
 
 // Null when the bends can be read and written, else why not.
 const char* damageBendRefusal();
+// Live physics only, for the overlay.
+bool damageBendActual(int bend, float& value);
 // The value now, or the one waiting for the sim thread. False when it cannot be read.
 bool damageBendRead(int bend, float& value);
 void damageBendWrite(int bend, float value);

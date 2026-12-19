@@ -391,6 +391,7 @@ enum RowCommand {
     kCommandCameraTweak,
     kCommandDamagePage,
     kCommandDamageRepair,
+    kCommandDamageUnused,
     kCommandDamageBack,
     kCommandSaveSettings,
     kCommandResetSettings,
@@ -424,6 +425,7 @@ struct MenuRow {
     int subtab;
     // kRowDamage: its DamageItem.
     int damageItem;
+    bool unusedForDriving;
 };
 
 // pribluda's rows. The overlay is a separate mod and a GEM+ patch, so an install can
@@ -671,6 +673,9 @@ MenuRow g_rows[] = {
     {"Repair car", kRowAction, kCommandDamageRepair, nullptr, nullptr, nullptr, 0, 0, 0,
      "Repair everything, suspension bends included. Lost wheels are fitted back if the car stands still",
      kTabDamageButtons},
+    {"Show unused", kRowAction, kCommandDamageUnused, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Show or hide values that have no effect on driving. Repair car includes hidden values.",
+     kTabDamageButtons},
     {"Back", kRowAction, kCommandDamageBack, nullptr, nullptr, nullptr, 0, 0, 0,
      "Back to the VR menu", kTabDamageButtons},
 
@@ -705,19 +710,19 @@ MenuRow g_rows[] = {
      kSubtabCar, kItemFlag + kFlagFire},
     {"Out of fuel", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "GPL sets this when the tank runs dry. Changing it adds or removes no fuel", kTabDamage,
-     nullptr, nullptr, kSubtabCar, kItemFlag + kFlagOutOfFuel},
+     nullptr, nullptr, kSubtabCar, kItemFlag + kFlagOutOfFuel, true},
     {"Fuel system", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "Only shown in the damage table, GPL does nothing to the car with it", kTabDamage, nullptr,
-     nullptr, kSubtabCar, kDamageFuelSystem},
+     nullptr, kSubtabCar, kDamageFuelSystem, true},
     {"Gearbox failed", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "Takes the pit crew time to repair, doesn't affect driving", kTabDamage, nullptr, nullptr,
-     kSubtabCar, kItemFlag + kFlagGearbox},
+     kSubtabCar, kItemFlag + kFlagGearbox, true},
     {"Clutch failed", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "Takes the pit crew time to repair, doesn't affect driving", kTabDamage, nullptr, nullptr,
-     kSubtabCar, kItemFlag + kFlagClutch},
+     kSubtabCar, kItemFlag + kFlagClutch, true},
     {"Radiator failed", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "Takes the pit crew time to repair, doesn't affect driving", kTabDamage, nullptr, nullptr,
-     kSubtabCar, kItemFlag + kFlagRadiator},
+     kSubtabCar, kItemFlag + kFlagRadiator, true},
 
     {"Wheel", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "Off: the wheel is gone. Stop the car to fit it back, with a new tyre", kTabDamage, nullptr,
@@ -736,13 +741,13 @@ MenuRow g_rows[] = {
      kItemDamper},
     {"Suspension level", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "How badly GPL thinks this corner is hit. The bends above are what changes the handling",
-     kTabDamage, nullptr, nullptr, kSubtabEachWheel, kDamageSuspension},
+     kTabDamage, nullptr, nullptr, kSubtabEachWheel, kDamageSuspension, true},
     {"Brakes", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "Only shown in the damage table, GPL does nothing to the car with it", kTabDamage, nullptr,
-     nullptr, kSubtabEachWheel, kDamageBrakes},
+     nullptr, kSubtabEachWheel, kDamageBrakes, true},
     {"Body", kRowDamage, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0,
      "Takes the pit crew time to repair, doesn't affect driving", kTabDamage, nullptr, nullptr,
-     kSubtabEachWheel, kDamageBody},
+     kSubtabEachWheel, kDamageBody, true},
 };
 
 constexpr int kRowCount = static_cast<int>(sizeof(g_rows) / sizeof(g_rows[0]));
@@ -751,6 +756,7 @@ constexpr int kRowCount = static_cast<int>(sizeof(g_rows) / sizeof(g_rows[0]));
 // the driver left it.
 int g_openTab = kTabHeadset;
 int g_openSubtab[kTabCount] = {};
+bool g_showUnusedDamage = false;
 
 // The Car damage page is up in place of the strip and its tabs.
 bool damagePageOpen() { return g_openTab == kTabDamage; }
@@ -780,7 +786,7 @@ int damageItemOf(const MenuRow& row) {
 // A TAB WITH SUBTABS has them side by side on the first line of its page, and the open
 // subtab's rows below them.
 //
-// THE CAR DAMAGE PAGE replaces the buttons and the strip with its own: its two buttons beside the
+// THE CAR DAMAGE PAGE replaces the buttons and the strip with its own: its three buttons beside the
 // title, its subtabs where the tabs were, and the open subtab's rows below.
 //
 // THE PAGE IS AS TALL AS ITS TALLEST TAB, whichever tab is open, so switching tabs moves
@@ -792,6 +798,7 @@ constexpr int kFirstRowLine = 2;
 
 bool rowOffered(int row) {
     if (row < 0 || row >= kRowCount) return false;
+    if (g_rows[row].unusedForDriving && !g_showUnusedDamage) return false;
     return !g_rows[row].offered || g_rows[row].offered();
 }
 
@@ -892,9 +899,9 @@ int rowColumn(int row) {
 }
 
 // The part of the page's width a line's rows divide between them, in panel fractions. The
-// buttons leave the left of their line to the title, and the Car damage page has two of them.
+// buttons leave the left of their line to the title.
 void lineSpan(int line, float& left, float& right) {
-    left = line != kButtonLine ? 0.02f : damagePageOpen() ? 0.50f : 0.22f;
+    left = line != kButtonLine ? 0.02f : damagePageOpen() ? 0.26f : 0.22f;
     right = 0.98f;
 }
 
@@ -2094,6 +2101,9 @@ void runCommand(int command) {
         case kCommandDamageRepair:
             repairCar();
             break;
+        case kCommandDamageUnused:
+            g_showUnusedDamage = !g_showUnusedDamage;
+            break;
         case kCommandDamageBack:
             leaveDamagePage("");
             break;
@@ -2766,10 +2776,16 @@ void tweakSummary(Mode mode, char* out, size_t size) {
         // thing itself is right in front of the driver and moving as they push the stick,
         // so a row of coordinates is a second, worse copy of what they can already see.
         // The one exception is the element's NAME, which the outline alone does not say.
-        case Mode::HudTweak:
-            _snprintf_s(out, size, _TRUNCATE, "Pribluda layout: %s",
-                        pribludaElementName(pribludaElementSelected()));
+        case Mode::HudTweak: {
+            int element = pribludaElementSelected();
+            int show = pribludaElementShow(element);
+            const char* suffix = "";
+            if (pribludaElementShowMax(element) == 2)
+                suffix = show == 2 ? " (full)" : (show ? " (driving)" : " (off)");
+            _snprintf_s(out, size, _TRUNCATE, "Pribluda layout: %s%s",
+                        pribludaElementName(element), suffix);
             break;
+        }
         case Mode::PanelTweak:
             _snprintf_s(out, size, _TRUNCATE, "Pribluda position");
             break;
@@ -3841,7 +3857,13 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
         if (item.kind == kRowDamage)
             if (const char* why = damageItemRefusal(damageItemOf(item)))
                 wrapInto(block, slot, width, why);
-        wrapInto(block, slot, width, item.help);
+        if (item.unusedForDriving) {
+            char description[256];
+            _snprintf_s(description, sizeof(description), _TRUNCATE, "[unused] %s", item.help);
+            wrapInto(block, slot, width, description);
+        } else {
+            wrapInto(block, slot, width, item.help);
+        }
         return;
     }
 
@@ -3876,7 +3898,10 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             add("%s: move the selected widget", stick);
             add("%s click: reset selected widget state", stick);
             add("%s: cycle between widgets", controlName(kInputPrimary));
-            add("%s: hide/show the selected widget", controlName(kInputSecondary));
+            if (pribludaElementShowMax(pribludaElementSelected()) == 2)
+                add("%s: cycle damage display (off / driving / full)", controlName(kInputSecondary));
+            else
+                add("%s: hide/show the selected widget", controlName(kInputSecondary));
             add("%s: go back to VR menu (aim your controller outside the panel first)", grip);
             break;
         case Mode::MirrorTweak: {
@@ -4263,10 +4288,13 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
             // A label wider than its box, as "Performance" is with six tabs, drops to the small
             // size rather than running into its neighbour.
             int   font = kVrTextBody;
-            float labelWidth = static_cast<float>(vrTextWidth(font, g_rows[row].label));
+            const char* label = g_rows[row].label;
+            if (g_rows[row].command == kCommandDamageUnused && g_showUnusedDamage)
+                label = "Hide unused";
+            float labelWidth = static_cast<float>(vrTextWidth(font, label));
             if (labelWidth > x1 - x0 - 8.0f) {
                 font = kVrTextSmall;
-                labelWidth = static_cast<float>(vrTextWidth(font, g_rows[row].label));
+                labelWidth = static_cast<float>(vrTextWidth(font, label));
             }
             if (!rowAvailable(row))
                 gl.color4f(0.50f, 0.53f, 0.58f, 1.0f);
@@ -4277,7 +4305,7 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
             else
                 gl.color4f(0.94f, 0.96f, 1.0f, 1.0f);
             canvasText(gl, font, (x0 + x1 - labelWidth) * 0.5f, (top + bottom) * 0.5f,
-                       g_rows[row].label);
+                       label);
         }
     }
     gl.color4f(0.30f, 0.34f, 0.42f, 0.9f);
@@ -4345,10 +4373,12 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
             }
         }
 
-        if (rowAvailable(row))
-            gl.color4f(0.94f, 0.96f, 1.0f, 1.0f);
-        else
+        if (!rowAvailable(row))
             gl.color4f(0.50f, 0.53f, 0.58f, 1.0f);
+        else if (item.unusedForDriving)
+            gl.color4f(0.74f, 0.74f, 0.74f, 1.0f);
+        else
+            gl.color4f(0.94f, 0.96f, 1.0f, 1.0f);
         canvasText(gl, kVrTextBody, labelX, centre, item.label);
         rowValueText(item, value, sizeof(value));
         if (value[0]) canvasText(gl, kVrTextBody, valueX, centre, value);
@@ -4380,7 +4410,7 @@ unsigned hudTweakHash(int width, int height) {
             pribludaElementUsable(element) && pribludaElementBox(element, x, y, w, h);
         fold(usable ? 1u : 0u);
         if (!usable) continue;
-        fold(pribludaElementShown(element) ? 1u : 0u);
+        fold(static_cast<unsigned>(pribludaElementShow(element)));
         // The box in the canvas pixels it is outlined at, which is all of it the picture
         // can tell apart, so a drag that moves an element by less than a pixel does not
         // rebuild the canvas.

@@ -6,6 +6,7 @@
 #include "Hooks.h"
 #include "Log.h"
 #include "MenuScale.h"
+#include "Pribluda.h"
 #include "QuickMenu.h"
 #include "TaskRate.h"
 #include "VrText.h"
@@ -226,6 +227,10 @@ struct State {
     int      crewState = 0;
 
     Heat fields[kDamageFieldCount];
+    Heat wheels[4];  // Only transitions into or out of the wheel-off state.
+    Heat bendHeat[kBendCount];
+    int bends[kBendCount] = {};  // Signed tenths of a degree or whole percent lost.
+    bool bendValid[kBendCount] = {};
     Heat flags[kFlagCount];
 
     // A held stick on the engine, whose steps are whole: what it has gathered, and when last.
@@ -383,6 +388,37 @@ void noteNotLive(const char* why) {
              s.recordOwner);
 }
 
+// Colour scales in tenths of a degree or percent lost.
+int bendScale(int bend) {
+    if (bend < kBendCamber) return 120;
+    return bend < kBendSpring ? 200 : 100;
+}
+
+// Compare the displayed precision so setup rounding noise cannot keep a row lit.
+void sampleBends(bool continuous, double now) {
+    State& s = g_state;
+    for (int bend = 0; bend < kBendCount; ++bend) {
+        float raw = 0.0f;
+        bool angle = bend < kBendSpring;
+        bool valid = damageBendActual(bend, raw) &&
+                     (angle ? std::fabs(raw) < 99.95f : raw >= -0.01f && raw <= 1.01f);
+        if (!valid || !continuous || !s.bendValid[bend]) s.bendHeat[bend] = Heat{};
+        if (valid) {
+            int value = static_cast<int>(std::round(raw * (angle ? 10.0f : 100.0f)));
+            if (!angle) value = value < 0 ? 0 : (value > 100 ? 100 : value);
+            if (continuous && s.bendValid[bend]) {
+                int delta = std::abs(value) - std::abs(s.bends[bend]);
+                if (delta) {
+                    addHeat(s.bendHeat[bend], delta > 0 ? 1 : -1,
+                            kHeatPerRange * std::abs(delta) / bendScale(bend), now);
+                }
+            }
+            s.bends[bend] = value;
+        }
+        s.bendValid[bend] = valid;
+    }
+}
+
 // Heat every field and flag that moved between two reads.
 void heatChanges(const uint32_t* before, const uint32_t* after, double now) {
     State& s = g_state;
@@ -396,6 +432,8 @@ void heatChanges(const uint32_t* before, const uint32_t* after, double now) {
         float range = static_cast<float>(bitsOf(field).mask);
         float amount = kHeatPerRange * static_cast<float>(is > was ? is - was : was - is) / range;
         addHeat(s.fields[field], direction, amount, now);
+        if (isTyre(field) && (was == kWheelOff || is == kWheelOff))
+            addHeat(s.wheels[field - kDamageTyre], direction, 1.0f, now);
         if (direction > 0)
             ++s.worse;
         else
@@ -455,10 +493,12 @@ void quad(const GlFunctions& gl, float x0, float y0, float x1, float y1) {
 
 // Columns, in characters of the monospaced font.
 constexpr int kNameChars = 13;
-constexpr int kCellChars = 4;
+constexpr int kCellChars = 6;
 constexpr int kMarkerChars = 2;
 constexpr int kTableChars = kNameChars + 4 * kCellChars + kMarkerChars;
-constexpr int kTableLines = 14;
+constexpr int kBendRows = 4;
+constexpr int kTableLines = 14 + kBendRows;
+constexpr int kCompactLines = 9 + kBendRows;
 constexpr float kLineSpacing = 1.12f;
 
 struct Layout {
@@ -540,7 +580,36 @@ Rgb labelColour(const Heat* heats, int count, double now) {
     return mix(kLabel, direction > 0 ? kWorse : kBetter, h);
 }
 
-void drawContent(const Layout& l, const uint32_t* record) {
+void drawBends(const Layout& l, int line) {
+    const State& s = g_state;
+    struct Row { const char* name; int first; int count; };
+    static constexpr Row rows[kBendRows] = {
+        {"Toe deg", kBendToe, 2}, {"Camber deg", kBendCamber, 4},
+        {"Damper loss", kBendDamper, 4}, {"Spring loss", kBendSpring, 4},
+    };
+    for (const Row& row : rows) {
+        auto heats = &s.bendHeat[row.first];
+        text(l, l.left, line, labelColour(heats, row.count, l.now), row.name);
+        for (int wheel = 0; wheel < row.count; ++wheel) {
+            int bend = row.first + wheel;
+            if (!s.bendValid[bend]) {
+                cell(l, wheel, line, kHealthy, "?");
+                continue;
+            }
+            int v = s.bends[bend];
+            char value[16];
+            if (bend < kBendSpring)
+                _snprintf_s(value, sizeof(value), _TRUNCATE, v ? "%+.1f" : "%.1f", v / 10.0);
+            else
+                _snprintf_s(value, sizeof(value), _TRUNCATE, "%d%%", v);
+            Rgb colour = severity(std::abs(v), bendScale(bend));
+            cell(l, wheel, line, heated(colour, heats[wheel], l.now), value);
+        }
+        marker(l, line++, markerOf(heats, row.count, l.now));
+    }
+}
+
+void drawContent(const Layout& l, const uint32_t* record, bool full) {
     const State& s = g_state;
     const double now = l.now;
     char         value[16];
@@ -554,8 +623,8 @@ void drawContent(const Layout& l, const uint32_t* record) {
                 reason > 0 && reason < 30 ? kReasons[reason] : "");
     text(l, l.left, 0, kLabel, title);
 
-    // The six single fields, one line each.
-    for (int field = kDamageEngine; field <= kDamageFuelSystem; ++field) {
+    int last = full ? kDamageFuelSystem : kDamageElectrics;
+    for (int field = kDamageEngine; field <= last; ++field) {
         int line = 1 + field;
         int v = fieldOf(record, field);
         text(l, l.left, line, labelColour(&s.fields[field], 1, now), kItemNames[field]);
@@ -566,11 +635,28 @@ void drawContent(const Layout& l, const uint32_t* record) {
     }
 
     // The per-wheel block: a header, then one line per kind.
-    for (int wheel = 0; wheel < 4; ++wheel) cell(l, wheel, 7, kHealthy, kWheelNames[wheel]);
+    int header = last + 2;
+    for (int wheel = 0; wheel < 4; ++wheel) cell(l, wheel, header, kHealthy, kWheelNames[wheel]);
+    drawBends(l, header + 1);
+    int firstWheelLine = header + 1 + kBendRows;
+    if (!full) {
+        int line = firstWheelLine;
+        text(l, l.left, line, labelColour(s.wheels, 4, now), "Wheel");
+        for (int wheel = 0; wheel < 4; ++wheel) {
+            bool off = fieldOf(record, kDamageTyre + wheel) == kWheelOff;
+            cell(l, wheel, line, heated(off ? kBad : kHealthy, s.wheels[wheel], now),
+                 off ? "OFF" : "OK");
+        }
+        marker(l, line, markerOf(s.wheels, 4, now));
+        Rgb fire = flagOf(record, kFlagFire) ? kBad : kHealthy;
+        text(l, l.left, line + 1, heated(fire, s.flags[kFlagFire], now), flagName(kFlagFire));
+        marker(l, line + 1, markerOf(&s.flags[kFlagFire], 1, now));
+        return;
+    }
     static const char* const kKinds[4] = {"Tyre", "Suspension", "Brakes", "Body"};
     static const int         kFirst[4] = {kDamageTyre, kDamageSuspension, kDamageBrakes, kDamageBody};
     for (int kind = 0; kind < 4; ++kind) {
-        int line = 8 + kind;
+        int line = firstWheelLine + kind;
         int first = kFirst[kind];
         text(l, l.left, line, labelColour(&s.fields[first], 4, now), kKinds[kind]);
         for (int wheel = 0; wheel < 4; ++wheel) {
@@ -584,18 +670,18 @@ void drawContent(const Layout& l, const uint32_t* record) {
 
     // The flags, on two lines, dim when off.
     float x = l.left;
-    int   line = 12;
+    int   line = kTableLines - 2;
     for (int flag = 0; flag < kFlagCount; ++flag) {
         if (flag == kFlagClutch) {
             x = l.left;
-            line = 13;
+            ++line;
         }
         Rgb colour = flagOf(record, flag) ? kBad : kHealthy;
         text(l, x, line, heated(colour, s.flags[flag], now), flagName(flag));
         x += l.charWidth * static_cast<float>(std::strlen(flagName(flag)) + 2);
     }
-    marker(l, 12, markerOf(&s.flags[kFlagFire], 2, now));
-    marker(l, 13, markerOf(&s.flags[kFlagClutch], 3, now));
+    marker(l, kTableLines - 2, markerOf(&s.flags[kFlagFire], 2, now));
+    marker(l, kTableLines - 1, markerOf(&s.flags[kFlagClutch], 3, now));
 }
 
 bool tableMetrics(int slot, float& charWidth, float& lineHeight, float& ascent) {
@@ -608,25 +694,25 @@ bool tableMetrics(int slot, float& charWidth, float& lineHeight, float& ascent) 
 }
 
 // The size the table takes in the font `slot` points at. False without that font.
-bool tableSize(int slot, float& width, float& height) {
+bool tableSize(int slot, bool full, float& width, float& height) {
     float charWidth = 0.0f;
     float lineHeight = 0.0f;
     float ascent = 0.0f;
     if (!tableMetrics(slot, charWidth, lineHeight, ascent)) return false;
     width = charWidth * kTableChars;
-    height = lineHeight * kTableLines;
+    height = lineHeight * (full ? kTableLines : kCompactLines);
     return true;
 }
 
 // The table on a canvas already set up top-down in pixels, over a backdrop of its own.
 void drawTable(const GlFunctions& gl, int slot, float left, float top, float backdropOpacity,
-               float& width, float& height) {
+               bool full, float& width, float& height) {
     const State& s = g_state;
     float        charWidth = 0.0f;
     float        lineHeight = 0.0f;
     float        ascent = 0.0f;
     if (!s.live || !tableMetrics(slot, charWidth, lineHeight, ascent) ||
-        !tableSize(slot, width, height)) {
+        !tableSize(slot, full, width, height)) {
         width = 0.0f;
         height = 0.0f;
         return;
@@ -637,7 +723,7 @@ void drawTable(const GlFunctions& gl, int slot, float left, float top, float bac
         quad(gl, left - pad, top - pad, left + width + pad, top + height + pad);
     }
     Layout l = {&gl, slot, left, top, charWidth, lineHeight, ascent, nowSeconds()};
-    drawContent(l, s.record);
+    drawContent(l, s.record, full);
 }
 
 // The state a 2D pass over somebody else's frame or texture needs, after the caller has saved
@@ -687,7 +773,8 @@ void damageOverlaySample() {
                 sizeof(s.damageScale));
     s.crewState = *reinterpret_cast<const int*>(s.at[kAtCrewState]);
 
-    if (s.haveLast && now - s.lastSampleAt <= kResumeSeconds)
+    bool continuous = s.haveLast && now - s.lastSampleAt <= kResumeSeconds;
+    if (continuous)
         heatChanges(s.record, record, now);
     else if (!s.live)
         logf("damage: reading player car %d's record -- d1 %08X d2 %08X d3 %08X, damage-model "
@@ -703,6 +790,7 @@ void damageOverlaySample() {
     for (int wheel = 0; wheel < 4; ++wheel)
         bent = bent || fieldOf(record, kDamageSuspension + wheel) != 0;
     damagePhysicsSample(reinterpret_cast<uintptr_t>(live) - s.at[kAtRecordOffset], !bent);
+    sampleBends(continuous, now);
 }
 
 void damageSimTick() {
@@ -725,7 +813,7 @@ void damageSimTick() {
 }
 
 bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeight, int x, int y,
-                            int fontPixels, float backdropOpacity, int& width, int& height) {
+                            int fontPixels, float backdropOpacity, bool full, int& width, int& height) {
     State& s = g_state;
     width = 0;
     height = 0;
@@ -745,8 +833,8 @@ bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeig
 
     float w = 0.0f;
     float h = 0.0f;
-    drawTable(gl, kVrTextOverlay, static_cast<float>(x), static_cast<float>(y), backdropOpacity, w,
-              h);
+    drawTable(gl, kVrTextOverlay, static_cast<float>(x), static_cast<float>(y), backdropOpacity,
+              full, w, h);
     width = static_cast<int>(w + 0.5f);
     height = static_cast<int>(h + 0.5f);
     ++s.panelDraws;
@@ -756,6 +844,9 @@ bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeig
 void damageOverlayDrawFlat() {
     State& s = g_state;
     if (g_options.vr || !g_options.flatDamageOverlay || !s.live) return;
+    static int show = pribludaReadDamageShow();
+    if (!show) return;
+    bool full = show == 2;
     GlFunctions gl;
     if (!glResolve(gl) || !glUsable(gl)) return;
 
@@ -790,7 +881,7 @@ void damageOverlayDrawFlat() {
     float h = 0.0f;
     float left = 0.0f;
     float top = 0.0f;
-    if (vrTextEnsure(gl, kVrTextOverlay, font) && tableSize(kVrTextOverlay, w, h)) {
+    if (vrTextEnsure(gl, kVrTextOverlay, font) && tableSize(kVrTextOverlay, full, w, h)) {
         // Kept on the frame, so 1, 1 is the bottom-right corner at any size. A line whose left end
         // is off the frame would not be drawn at all: glRasterPos refuses a clipped position.
         left = g_options.flatDamageOverlayX * width;
@@ -799,7 +890,7 @@ void damageOverlayDrawFlat() {
         if (top > height - h) top = height - h;
         if (left < 0.0f) left = 0.0f;
         if (top < 0.0f) top = 0.0f;
-        drawTable(gl, kVrTextOverlay, left, top, 0.45f, w, h);
+        drawTable(gl, kVrTextOverlay, left, top, 0.45f, full, w, h);
     }
 
     gl.matrixMode(GL_MODELVIEW);
