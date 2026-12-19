@@ -821,10 +821,14 @@ void damageOverlayDrawFlat() {
 
 // -- the editor --------------------------------------------------------------------------------------
 
-bool damageEditAvailable() {
+const char* damageEditRefusal() {
     const char* why = nullptr;
-    return playerRecord(why) != nullptr;
+    if (!playerRecord(why)) return "Car damage can only be edited while driving";
+    if (!quickMenuOffline()) return "Car damage can't be edited in multiplayer";
+    return nullptr;
 }
+
+bool damageEditAvailable() { return !damageEditRefusal(); }
 
 static_assert(kItemFlag - kItemToe == kBendCount && kItemCamber - kItemToe == kBendCamber &&
                   kItemSpring - kItemToe == kBendSpring && kItemDamper - kItemToe == kBendDamper,
@@ -908,6 +912,7 @@ void damageItemText(int item, char* out, size_t size) {
 
 const char* damageItemRefusal(int item) {
     if (item < 0 || item >= kItemCount) return "There is no such part";
+    if (const char* refusal = damageEditRefusal()) return refusal;
     const char*     why = nullptr;
     const uint32_t* record = playerRecord(why);
     if (!record) return "Car damage can only be edited while driving";

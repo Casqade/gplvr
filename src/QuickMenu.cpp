@@ -1214,6 +1214,13 @@ bool quickMenuDrivingScreenShown() {
     return readSnapshot().driveCurrent;
 }
 
+bool quickMenuOffline() {
+    const State& s = g_state;
+    if (!s.installed || (s.refused & kNeedReplay)) return false;
+    int mode = readAt<int>(s.gameMode);
+    return mode == 0 || mode == 3 || mode == 4;
+}
+
 void quickMenuCancel(const char* why) {
     State& s = g_state;
     if (!s.open) return;

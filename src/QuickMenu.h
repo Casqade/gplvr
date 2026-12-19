@@ -78,6 +78,12 @@ ExitLeave quickMenuLeaveCarForExit(char* why, size_t size);
 // gpl_fgCurrentState is the driving screen. False when the checks did not install.
 bool quickMenuDrivingScreenShown();
 
+// GPL's game mode is one of the offline ones, 0, 3 or 4, where nothing done to the player's car
+// reaches anyone else. False in multiplayer (1 and 2, the modes gpl_driveEnterInstantReplay
+// refuses), for any other value, and when that function's check failed or the checks did not
+// install: then the mode is not known to mean what this reads it as.
+bool quickMenuOffline();
+
 // Build and publish the radial's image on the VR menu's quad layer, from vrMenuUpdate while the
 // VR menu is closed, with the game's GL context current. True while the radial holds the layer;
 // false hands it back -- hidden once if this module had it -- to the replay panel and GPL's

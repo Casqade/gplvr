@@ -97,8 +97,11 @@ struct DamageItemRange {
     bool  toggle = false;
 };
 
-// True while the record can be read and written: resolved, on the driving screen, and the
-// record belongs to the player's car.
+// Null while the record can be read and written: resolved, on the driving screen, the record
+// belongs to the player's car, and the game is offline. In multiplayer every client simulates its
+// own car and the others take what it sends, so an edit there would reach the race. Otherwise the
+// sentence the menu says.
+const char* damageEditRefusal();
 bool damageEditAvailable();
 
 // Zero is the healthy value of every item.

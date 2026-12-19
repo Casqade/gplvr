@@ -2085,8 +2085,8 @@ void runCommand(int command) {
             enterMode(Mode::CameraTweak, g_state.hand);
             break;
         case kCommandDamagePage:
-            if (!damageEditAvailable()) {
-                notice("Car damage can only be edited while driving");
+            if (const char* why = damageEditRefusal()) {
+                notice(why);
                 break;
             }
             openDamagePage();
@@ -4543,9 +4543,15 @@ void vrMenuPoll() {
                                                        : "the car has no glasses to aim");
         enterMode(Mode::Menu, state.hand);
     }
-    // Car damage loses its record off the driving screen (the garage, the pause menu).
-    if (damagePageOpen() && !damageEditAvailable())
-        leaveDamagePage(" -- the player's damage record is not readable now");
+    // Car damage loses its record off the driving screen (the garage, the pause menu), and is
+    // never editable in multiplayer.
+    if (damagePageOpen()) {
+        if (const char* why = damageEditRefusal()) {
+            char text[96];
+            _snprintf_s(text, sizeof(text), _TRUNCATE, " -- %s", why);
+            leaveDamagePage(text);
+        }
+    }
 
     if (frontEnd && state.mode == Mode::Closed) {
         if (keys.toggle) {
