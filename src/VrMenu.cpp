@@ -521,7 +521,7 @@ MenuRow g_rows[] = {
      "Adjust camera position and cockpit scale for this car", kTabCockpit, nullptr, inSession},
     {"Virtual mirror", kRowToggleBool, kCommandNone, &g_options.vrVirtualMirror, nullptr, nullptr,
      0, 0, 0,
-     "One road car style mirror in front of you. Car mirrors show the same picture\n"
+     "Same as virtual mirror option in some modded GPL carsets.\n"
      "Move, resize and aim it for each car in Mirror setup",
      kTabCockpit},
     {"Mirror setup", kRowAction, kCommandMirrorTweak, nullptr, nullptr, nullptr, 0, 0, 0,
