@@ -519,11 +519,6 @@ MenuRow g_rows[] = {
 
     {"Camera position", kRowAction, kCommandCameraTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Adjust camera position and cockpit scale for this car", kTabCockpit, nullptr, inSession},
-    {"Virtual mirror", kRowToggleBool, kCommandNone, &g_options.vrVirtualMirror, nullptr, nullptr,
-     0, 0, 0,
-     "Same as virtual mirror option in some modded GPL carsets.\n"
-     "Move, resize and aim it for each car in Mirror setup",
-     kTabCockpit},
     {"Mirror setup", kRowAction, kCommandMirrorTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Enter mirror tweaking mode to tune car mirrors", kTabCockpit, nullptr,
      mirrorSetupAvailable},
@@ -568,6 +563,11 @@ MenuRow g_rows[] = {
      "2D: without depth, fastest\n"
      "2.5D: with depth, all mirrors share one rear view\n"
      "3D: with depth, each mirror gets its own view",
+     kTabPerformance},
+    {"Virtual mirror", kRowToggleBool, kCommandNone, &g_options.vrVirtualMirror, nullptr, nullptr,
+     0, 0, 0,
+     "Same as virtual mirror option in some modded GPL carsets.\n"
+     "Move, resize and aim it in Cockpit > Mirror setup",
      kTabPerformance},
     {"Show player car in mirror", kRowNamedInt, kCommandNone, nullptr,
      &g_options.mirrorPlayerCar, nullptr, 0, 1, 1,
