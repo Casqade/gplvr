@@ -122,8 +122,8 @@ If you're having trouble with any step or understanding its phrasing, feel free 
 2. If you use GEM+, **Disable all [incompatible XML patches](#compatibility)**
 3. If you're going to use GPLVR in flat (non-VR) mode, open `gplvr.ini`, set `vr` to `0` and save changes. Otherwise proceed to the next step
 4. GPLVR can be launched in two ways. Pick one which is easier for you:
-  - Via GPLVR launcher: if the exe you use to run GPL is NOT `gplc67.exe`, open gplvr.ini in text editor and rename `exe` value in `[loader]` section to the one you actually use (e.g. `gpl2020demo.exe`). Save changes and you're clear to run gplvr.exe
-  - Via GPLVR loader patch: Put `gplvr-load.xml` from `gplvr/patches` dir into your GEM+ patches directory (`GPLSecrets/GEM+/Options`) and apply it in GEM+ so it picks up gplvr.dll automatically
+  - Via GPLVR launcher: if the exe you use to run GPL is NOT `gplc67.exe`, open `gplvr.ini` in text editor and rename `exe` value in `[loader]` section to the one you actually use (e.g. `gpl2020demo.exe`). Save changes and you're clear to run gplvr.exe
+  - Via GPLVR loader patch: Put `gplvr-load.xml` from `gplvr/patches` dir into your GEM+ patches directory (`GPLSecrets/GEM+/Options`) and apply it in GEM+ so it picks up `gplvr.dll` automatically
 
 
 ## Troubleshooting
