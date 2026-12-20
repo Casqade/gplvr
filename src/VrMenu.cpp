@@ -3923,7 +3923,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
                 break;
             }
             add("%s: select the widget under your cursor", trigger);
-            add("%s + %s: resize dash, damage table or track map", trigger, stick);
+            add("%s + %s: resize instrument, damage or map", trigger, stick);
             add("%s (Held): move the selected widget", grip);
             add("%s: move the selected widget", stick);
             add("%s click: reset selected widget state", stick);

@@ -110,10 +110,7 @@ struct Panel {
     int         y;     // int
 };
 
-// The dash is absent on purpose: it has no position fields. It lays itself out from the
-// screen size alone -- speed, gear and rpm about the middle, oil at the left edge, fuel
-// at the right, the row at blackBarRatio from the bottom -- so it is drawn in a second pass
-// on a screen of its own that starts at its row. See dashArea.
+// Pribluda lays out its dash from screen dimensions. We capture it separately.
 constexpr Panel kPanels[] = {
     {"times", "show", "X", "Y", 312, 316, 320},
     {"tyres", "show", "X", "Y", 240, 244, 248},
@@ -155,8 +152,8 @@ constexpr const char* kDefaultLayout =
     "; to 1 (bottom). Existing positions occupy the lower half of the OpenXR panel.\r\n"
     "; X and Y place the widget's top-left corner.\r\n"
     ";\r\n"
-    "; Same section and key names as PRIBLUDA.INI. Only positions, `show` and the dash's\r\n"
-    "; `width` are read; colours, driver counts and key bindings still come from PRIBLUDA.INI.\r\n"
+    "; Oil, speed, gear, rpm and fuel each have their own position, size and visibility.\r\n"
+    "; Colours, driver counts and key bindings still come from PRIBLUDA.INI.\r\n"
     "; `show` is what a widget starts as in VR. Pribluda's hotkeys and the VR menu switch it\r\n"
     "; from there, and saving the layout keeps what is on. Delete a line to let PRIBLUDA.INI decide.\r\n"
     "\r\n"
@@ -168,11 +165,11 @@ constexpr const char* kDefaultLayout =
     "; pribluda's quirk: with show = 0 and showPatch = 1 the patch is drawn at X/Y.\r\n"
     "show = 1\r\nX =0.4305\r\nY =0.4582\r\nshowPatch = 1\r\npatchX =0.4296\r\npatchY =0.3817\r\n\r\n"
     "[fps]\r\nshow = 1\r\nX =0.4837\r\nY =0.0000\r\n\r\n"
-    "[dash]\r\n"
-    "; One row: X and Y are its top-left corner, width how far it spreads. Speed, gear and\r\n"
-    "; rpm centre themselves in that width, oil sits at its left end and fuel at its right.\r\n"
-    "show = 1\r\nX =0.0290\r\nY =0.2270\r\nwidth = 0.95\r\n"
-    "\r\n"
+    "[dash_oil]\r\nshow = 1\r\nX =0.0288\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
+    "[dash_speed]\r\nshow = 1\r\nX =0.4507\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
+    "[dash_gear]\r\nshow = 1\r\nX =0.4985\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
+    "[dash_rpm]\r\nshow = 1\r\nX =0.5122\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
+    "[dash_fuel]\r\nshow = 1\r\nX =0.7959\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
     "[damage]\r\n"
     "; VR and flat (when flatDamageOverlay = 1): show = 0 off, 1 driving effects, 2 full.\r\n"
     "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner, size its\r\n"
@@ -187,6 +184,14 @@ constexpr const char* kDefaultLayout =
 // written before it existed would not have one, so it gets this one until the layout is saved.
 constexpr int    kPanelDamage = -2;
 constexpr int    kPanelMap = -3;
+enum DashPart { Oil, Speed, Gear, Rpm, Fuel, DashCount };
+constexpr int dashPanel(int part) { return -4 - part; }
+constexpr int dashPart(int panel) { return -4 - panel; }
+constexpr const char* kDashSections[] = {
+    "dash_oil", "dash_speed", "dash_gear", "dash_rpm", "dash_fuel"};
+constexpr const char* kDashNames[] = {"oil", "speed", "gear", "rpm", "fuel"};
+unsigned char g_dashShown[DashCount];
+bool g_dashMaster = false;
 constexpr double kDamageDefaultX = 0.0225;
 constexpr double kDamageDefaultY = 0.6000;
 constexpr double kDamageDefaultSize = 1.5;
@@ -217,6 +222,7 @@ struct Binding {
     const int*     fontListsReady = nullptr;
     const int*     rasterizerKind = nullptr;
     float*         fontSize = nullptr;
+    const int*     charWidth = nullptr;
     unsigned char* clearBars = nullptr;
     FpsSampler     fps;
     GameStateFn    gameState = nullptr;
@@ -239,8 +245,9 @@ struct Override {
 struct Layout {
     bool     present = false;
     Override panel[kPanelCount];
-    Override dash;
-    Fraction dashWidth;
+    Override dash[DashCount];
+    double   dashSize[DashCount];
+    bool     migrateDash = false;
     Override damage;
     Override circuit;
     double   mapSize = 1;
@@ -250,6 +257,7 @@ struct Layout {
 struct Box {
     int x, y, width, height;
 };
+Box g_dashBoxes[DashCount] = {};
 
 Binding g_prib;
 bool    g_examined = false;  // the module is tested once, not once a frame
@@ -460,6 +468,7 @@ DWORD writeDefaultLayout() {
 }
 
 void loadWidgetPoses();
+void loadDash();
 
 // Read gplvr_pribluda.ini once, writing the default first if it is not there.
 void loadLayout() {
@@ -482,10 +491,7 @@ void loadLayout() {
         g_layout.panel[i].x = readFraction(kPanels[i].section, kPanels[i].xKey);
         g_layout.panel[i].y = readFraction(kPanels[i].section, kPanels[i].yKey);
     }
-    g_layout.dash.show = readInt("dash", "show");
-    g_layout.dash.x = readFraction("dash", "X");
-    g_layout.dash.y = readFraction("dash", "Y");
-    g_layout.dashWidth = readFraction("dash", "width");
+    loadDash();
 
     // The damage table, with its default place when the file predates it. Saving the layout
     // writes the section in.
@@ -579,6 +585,23 @@ bool bind() {
              kRvaHudDraw, entry[0], entry[1], entry[2], entry[3], entry[4], entry[5]);
         return false;
     }
+
+    // Cross-check the space advance written by prib_hudDraw against both
+    // reads in prib_drawDash (row origin and gear placement).
+    auto store = at<unsigned char>(module, 0x108AF);
+    auto row = at<unsigned char>(module, 0xB09E);
+    auto gear = at<unsigned char>(module, 0xB2C8);
+    int *measured, *origin, *middle;
+    std::memcpy(&measured, store + 2, sizeof(measured));
+    std::memcpy(&origin, row + 2, sizeof(origin));
+    std::memcpy(&middle, gear + 1, sizeof(middle));
+    if (store[0] == 0x89 && store[1] == 0x0D && row[0] == 0x8B && row[1] == 0x1D &&
+        gear[0] == 0xA1 && measured == origin && measured == middle &&
+        measured == at<int>(module, 0x3A170))
+        g_prib.charWidth = measured;
+    else
+        logf("pribluda: dash font advance operands %p %p %p, expected %p. Using outline metrics",
+             measured, origin, middle, at<int>(module, 0x3A170));
 
     g_prib.module = module;
     g_prib.draw = reinterpret_cast<HudDrawFn>(at<void>(module, kRvaHudDraw));
@@ -745,6 +768,7 @@ void setInt(unsigned char* config, int offset, int value) {
 // pribluda's own show flag for a panel (-1 for the dash), or null before bind(). The damage
 // table's is gplvr's.
 unsigned char* liveShow(int panel) {
+    if (dashPart(panel) >= 0) return &g_dashShown[dashPart(panel)];
     if (panel == kPanelMap) return &g_mapShow;
     if (panel == kPanelDamage) return &g_damageShow;
     if (!g_prib.config) return nullptr;
@@ -753,9 +777,10 @@ unsigned char* liveShow(int panel) {
 }
 
 int& layoutShow(int panel) {
+    if (dashPart(panel) >= 0) return g_layout.dash[dashPart(panel)].show;
     if (panel == kPanelMap) return g_layout.circuit.show;
     if (panel == kPanelDamage) return g_layout.damage.show;
-    return panel < 0 ? g_layout.dash.show : g_layout.panel[panel].show;
+    return g_layout.panel[panel].show;
 }
 
 bool isBoard(int panel) {
@@ -773,6 +798,13 @@ bool setLiveShow(int panel, int show) {
     unsigned char value = panel == kPanelDamage && show == 2 ? 2 : (show ? 1 : 0);
     if (*flag == value) return false;
     *flag = value;
+    if (dashPart(panel) >= 0) {
+        bool any = false;
+        for (auto on : g_dashShown) any |= on != 0;
+        g_dashMaster = any;
+        setLiveShow(-1, any);
+        return true;
+    }
     if (panel == kPanelDamage || panel == kPanelMap) return true;
     unsigned char* config = static_cast<unsigned char*>(g_prib.config);
     if (value && isBoard(panel) && config[kOffOverlayBoards]) {
@@ -793,12 +825,18 @@ void applyStartState() {
     if (!g_prib.config) return;
     char text[256] = {};
     int  used = 0;
-    for (int panel = -1; panel < kPanelCount; ++panel) {
+    g_dashMaster = false;
+    for (int i = 0; i < DashCount; ++i) {
+        g_dashShown[i] = g_layout.dash[i].show != 0;
+        g_dashMaster |= g_dashShown[i] != 0;
+    }
+    *liveShow(-1) = g_dashMaster;
+    for (int panel = 0; panel < kPanelCount; ++panel) {
         int show = layoutShow(panel);
         if (show == kUnset) continue;
         *liveShow(panel) = show ? 1 : 0;
-        const char* name = panel < 0 ? "dash" : kPanels[panel].section;
-        const char* key = panel < 0 ? "show" : kPanels[panel].showKey;
+        const char* name = kPanels[panel].section;
+        const char* key = kPanels[panel].showKey;
         int length = _snprintf_s(text + used, sizeof(text) - used, _TRUNCATE, " %s.%s=%d",
                                  name, key, show ? 1 : 0);
         if (length < 0) break;
@@ -825,10 +863,13 @@ void buildCopies(int width, int height) {
         std::memcpy(g_panels + kOffBarRatio, &ratio, sizeof(ratio));
     }
 
-    // The dash puts its row blackBarRatio of its screen's height up from the bottom, 2
-    // texels further down. At 1.0 that is the top of the screen it is given, which dashArea
-    // starts at the row's Y. The boards keep pribluda.ini's ratio: it is also the least
-    // height of their backdrops.
+    // Keep the native hotkey as a group switch.
+    bool master = g_panels[kOffDashShow] != 0;
+    if (g_dashMaster != master) {
+        for (auto& on : g_dashShown) on = master;
+        g_dashMaster = master;
+    }
+    // A bar ratio of 1 places the row two texels below the top.
     std::memcpy(g_dash, g_panels, kConfigSize);
     double rowAtTop = 1.0;
     std::memcpy(g_dash + kOffBarRatio, &rowAtTop, sizeof(rowAtTop));
@@ -836,19 +877,59 @@ void buildCopies(int width, int height) {
     setFlag(g_panels, kOffDashShow, 0);
 }
 
-// The screen the dash is drawn on, in texels from the panel's top-left corner: from the
-// row's X and Y, as wide as the row spreads, and a full panel tall so its shape stays far
-// from the triple-screen layout pribluda switches to at 3:1. The part below the panel's
-// bottom edge is simply clipped.
-Box dashArea(int width, int height) {
-    Box b;
-    b.width = g_layout.dashWidth.set ? toPixels(g_layout.dashWidth, width) : width;
-    if (b.width < 1) b.width = 1;
-    b.height = height - panelExtension(width, height);
-    b.x = g_layout.dash.x.set ? toPixels(g_layout.dash.x, width) : 0;
-    b.y = g_layout.dash.y.set ? panelY(g_layout.dash.y, width, height)
-                             : panelExtension(width, height);
-    return b;
+// prib_hudDraw measures a space by truncating the outline font size.
+// prib_drawDash centres the gear and starts RPM 20 pixels past its glyph.
+// Split the centre box in the gaps so adjacent crops reconstruct the row.
+int dashLeft(int part, int width, int advance) {
+    int gear = width / 2 - advance / 2;
+    switch (part) {
+        case Oil: return 0;
+        case Speed: return width / 2 - 6 * advance - 25;
+        case Gear: return gear - 4;
+        case Rpm: return gear + advance + 10;
+        default: return width - 25 * (advance + 1);
+    }
+}
+
+double dashScale(int part) {
+    auto f = readFraction(kDashSections[part], "size");
+    return f.set && f.value >= 0.5 && f.value <= 4 ? f.value : 1;
+}
+
+void loadDash(int advance) {
+    char keys[16] = {};
+    bool legacy = GetPrivateProfileStringA("dash", nullptr, "", keys, sizeof(keys), g_layoutPath) != 0;
+    g_layout.migrateDash = legacy;
+    int show = readInt("dash", "show");
+    if (show == kUnset) show = legacy && g_prib.config ? *liveShow(-1) : 1;
+    auto x = readFraction("dash", "X");
+    auto y = readFraction("dash", "Y");
+    auto span = readFraction("dash", "width");
+    if (!x.set) x = {true, legacy ? 0 : 0.029};
+    if (!y.set) y = {true, legacy ? 0 : 0.227};
+    if (!span.set) span = {true, legacy ? 1 : 0.95};
+    int width = toPixels(span, kHudLayoutWidth);
+    if (width < 1) width = 1;
+    for (int i = 0; i < DashCount; ++i) {
+        auto& d = g_layout.dash[i];
+        d.show = readInt(kDashSections[i], "show");
+        d.show = (d.show == kUnset ? show : d.show) != 0;
+        d.x = readFraction(kDashSections[i], "X");
+        d.y = readFraction(kDashSections[i], "Y");
+        if (!d.x.set) {
+            int left = toPixels(x, kHudLayoutWidth) + dashLeft(i, width, advance);
+            d.x = {true, static_cast<double>(left) / kHudLayoutWidth};
+        }
+        if (!d.y.set) {
+            int top = toPixels(y, kHudLayoutHeight);
+            d.y = {true, static_cast<double>(top) / kHudLayoutHeight};
+        }
+        g_layout.dashSize[i] = dashScale(i);
+    }
+}
+
+void loadDash() {
+    loadDash(static_cast<int>(kPanelFontShare * kHudLayoutWidth));
 }
 
 // One call of pribluda's draw. The viewport is what puts its ortho where we want it, and
@@ -861,19 +942,6 @@ void drawPass(const GlFunctions& gl, void* config, int x, int y, int width, int 
     g_prib.draw(config, g_prib.session, g_prib.context);
 }
 
-// The panel from gplvr_pribluda.ini: every panel but the dash in the panel's own texel
-// space, then the dash on its own screen. GL's viewport origin is the bottom left; the
-// area is measured from the top, so its viewport may start below the panel.
-void drawLayout(const GlFunctions& gl, int width, int height) {
-    buildCopies(width, height);
-    drawPass(gl, g_panels, 0, 0, width, height, width, height);
-    if (g_dash[kOffDashShow]) {
-        Box box = dashArea(width, height);
-        drawPass(gl, g_dash, box.x, height - box.y - box.height, box.width, box.height,
-                 box.width, box.height);
-    }
-}
-
 // -- HUD tweak mode ------------------------------------------------------------------------
 //
 // Places the panel's elements from the headset. Positions are edited in g_layout, so a move
@@ -881,7 +949,7 @@ void drawLayout(const GlFunctions& gl, int width, int height) {
 
 struct Element {
     const char* name;
-    int         panel;        // index into kPanels, -1 for the dash
+    int         panel;        // index into kPanels or a negative widget ID
     int         width;        // indices into g_panelBoxSizes
     int         height;
     int         otherWidth;   // the other sector-times format, -1 for none
@@ -897,7 +965,11 @@ constexpr Element kElements[] = {
     {"tyres", 1, 0, 1, -1, -1},
     {"tyre patch", 2, 2, 3, -1, -1},
     {"fps", 6, 5, 4, -1, -1},
-    {"dash", -1, -1, -1, -1, -1},
+    {"oil", dashPanel(Oil), -1, -1, -1, -1},
+    {"speed", dashPanel(Speed), -1, -1, -1, -1},
+    {"gear", dashPanel(Gear), -1, -1, -1, -1},
+    {"rpm", dashPanel(Rpm), -1, -1, -1, -1},
+    {"fuel", dashPanel(Fuel), -1, -1, -1, -1},
     {"damage", kPanelDamage, -1, -1, -1, -1},
     {"track map", kPanelMap, -1, -1, -1, -1},
 };
@@ -926,9 +998,14 @@ void loadWidgetPoses() {
     for (int i = 0; i < kElementCount; ++i) {
         char text[128] = {};
         if (!GetPrivateProfileStringA("stereo widgets", widgetKey(i), "", text,
-                                      sizeof(text), g_layoutPath) && kElements[i].panel == kPanelMap)
-            GetPrivateProfileStringA("stereo widgets", "track map", "", text,
-                                     sizeof(text), g_layoutPath);
+                                      sizeof(text), g_layoutPath)) {
+            if (kElements[i].panel == kPanelMap)
+                GetPrivateProfileStringA("stereo widgets", "track map", "", text,
+                                         sizeof(text), g_layoutPath);
+            if (dashPart(kElements[i].panel) >= 0)
+                GetPrivateProfileStringA("stereo widgets", "dash", "", text,
+                                         sizeof(text), g_layoutPath);
+        }
         WidgetPose p;
         if (sscanf_s(text, "%f %f %f %f %d", &p.yaw, &p.pitch, &p.depth, &p.scale,
                      &p.space) != 5) p = {};
@@ -986,9 +1063,9 @@ bool elementPosition(int element, Fraction*& x, Fraction*& y) {
     } else if (panel == kPanelMap) {
         x = &g_layout.circuit.x;
         y = &g_layout.circuit.y;
-    } else if (panel < 0) {
-        x = &g_layout.dash.x;
-        y = &g_layout.dash.y;
+    } else if (dashPart(panel) >= 0) {
+        x = &g_layout.dash[dashPart(panel)].x;
+        y = &g_layout.dash[dashPart(panel)].y;
     } else {
         unsigned char* tyresShown = liveShow(kPanelTyres);
         if (panel == kPanelPatch && tyresShown && !*tyresShown) panel = kPanelTyres;
@@ -1021,8 +1098,7 @@ bool elementSelectable(int element) {
 }
 
 // The element on the panel, in texels from its top-left corner: where it is placed, at the
-// size pribluda measured when it last drew it there. The dash is its row: its width, and
-// the tallest of its three boxes.
+// size pribluda measured when it last drew it there.
 bool elementBox(int element, int width, int height, Box& box) {
     const Element& e = kElements[element];
     if (e.panel == kPanelMap) {
@@ -1042,12 +1118,14 @@ bool elementBox(int element, int width, int height, Box& box) {
         box.height = g_damageHeight > kOutlineMinSize ? g_damageHeight : kOutlineMinSize;
         return true;
     }
-    if (e.panel < 0) {
-        box = dashArea(width, height);
-        static const int kRowHeights[] = {17, 19, 21};  // speed, oil, fuel
-        box.height = kOutlineMinSize;
-        for (int index : kRowHeights)
-            if (g_panelBoxSizes[index] > box.height) box.height = g_panelBoxSizes[index];
+    if (dashPart(e.panel) >= 0) {
+        int part = dashPart(e.panel);
+        auto& d = g_layout.dash[part];
+        auto source = g_dashBoxes[part];
+        double scale = g_layout.dashSize[part];
+        box = {toPixels(d.x, width), panelY(d.y, width, height),
+               static_cast<int>((source.width ? source.width : 64) * scale + 0.5),
+               static_cast<int>((source.height ? source.height : 28) * scale + 0.5)};
         return true;
     }
     Fraction* x = nullptr;
@@ -1126,10 +1204,60 @@ void writeShow(const char* section, const char* key, int panel, int& written, in
     writeValue(section, key, show == 2 ? " 2" : (show ? " 1" : " 0"), written, failed, error);
 }
 
+void writeDash(bool positions, int& written, int& failed, DWORD& error) {
+    for (int i = 0; i < DashCount; ++i) {
+        auto name = kDashSections[i];
+        auto& d = g_layout.dash[i];
+        writeShow(name, "show", dashPanel(i), written, failed, error);
+        if (!positions) continue;
+        writeFraction(name, "X", d.x, written, failed, error);
+        writeFraction(name, "Y", d.y, written, failed, error);
+        writeFraction(name, "size", {true, g_layout.dashSize[i]}, written, failed, error);
+    }
+}
+
+void migrateDash() {
+    if (!g_layout.migrateDash) return;
+    g_layout.migrateDash = false;
+    int written = 0, failed = 0;
+    DWORD error = 0;
+    writeDash(true, written, failed, error);
+    char pose[128] = {};
+    if (GetPrivateProfileStringA("stereo widgets", "dash", "", pose, sizeof(pose), g_layoutPath)) {
+        for (auto name : kDashNames) {
+            char existing[128];
+            if (!GetPrivateProfileStringA("stereo widgets", name, "", existing,
+                                          sizeof(existing), g_layoutPath))
+                writeValue("stereo widgets", name, pose, written, failed, error);
+        }
+    }
+    // Keep the old section recoverable on a partial write or a read-only file.
+    for (int i = 0; i < DashCount && !failed; ++i) {
+        auto x = readFraction(kDashSections[i], "X");
+        auto y = readFraction(kDashSections[i], "Y");
+        auto& d = g_layout.dash[i];
+        if (!x.set || !y.set || readInt(kDashSections[i], "show") != d.show ||
+            toPixels(x, kHudLayoutWidth) != toPixels(d.x, kHudLayoutWidth) ||
+            toPixels(y, kHudLayoutHeight) != toPixels(d.y, kHudLayoutHeight)) {
+            ++failed;
+            error = ERROR_INVALID_DATA;
+        }
+    }
+    if (!failed && pose[0]) writeValue("stereo widgets", "dash", nullptr, written, failed, error);
+    if (!failed) writeValue("dash", nullptr, nullptr, written, failed, error);
+    if (failed)
+        logf("pribluda: dash migration incomplete (error %lu), keeping [dash] in %s",
+             error, g_layoutPath);
+    else
+        logf("pribluda: migrated [dash] to five dash_* sections in %s", g_layoutPath);
+}
+
 // True when a widget with a `show` line is not in its start state: a hotkey or the VR menu
 // switched it, which is a change to save as much as a move is.
 bool startStateChanged() {
-    for (int panel = -1; panel < kPanelCount; ++panel) {
+    for (int i = 0; i < DashCount; ++i)
+        if (g_dashShown[i] != g_layout.dash[i].show) return true;
+    for (int panel = 0; panel < kPanelCount; ++panel) {
         int            show = layoutShow(panel);
         unsigned char* flag = liveShow(panel);
         if (show != kUnset && flag && (*flag ? 1 : 0) != show) return true;
@@ -1157,9 +1285,6 @@ void saveLayout() {
         writeShow(kPanels[i].section, kPanels[i].showKey, i, written, failed, error);
     }
     if (!g_options.vrHudPlacementMode) {
-        writeFraction("dash", "X", g_layout.dash.x, written, failed, error);
-        writeFraction("dash", "Y", g_layout.dash.y, written, failed, error);
-        writeFraction("dash", "width", g_layout.dashWidth, written, failed, error);
         writeFraction("damage", "X", g_layout.damage.x, written, failed, error);
         writeFraction("damage", "Y", g_layout.damage.y, written, failed, error);
         char size[32] = {};
@@ -1170,7 +1295,7 @@ void saveLayout() {
         _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.mapSize);
         writeValue("map", "size", size, written, failed, error);
     }
-    writeShow("dash", "show", -1, written, failed, error);
+    writeDash(!g_options.vrHudPlacementMode, written, failed, error);
     writeShow("damage", "show", kPanelDamage, written, failed, error);
     writeShow("map", "show", kPanelMap, written, failed, error);
     for (int i = 0; i < kElementCount; ++i) {
@@ -1189,7 +1314,7 @@ void saveLayout() {
              "panel keeps them until the game exits",
              failed, written + failed, g_layoutPath, error);
     } else {
-        logf("pribluda: %d HUD values written to %s -- positions, dash width, damage table size, "
+        logf("pribluda: %d HUD values written to %s -- positions, widget sizes, "
              "and what is on now as the VR start state of every widget the file has a show line "
              "for",
              written, g_layoutPath);
@@ -1311,25 +1436,64 @@ void clearWidget(const GlFunctions& gl) {
     gl.clear(GL_COLOR_BUFFER_BIT);
 }
 
+// A full-width source keeps the crops separate even for narrow legacy layouts.
+void captureDash(const GlFunctions& gl, int width, int height) {
+    if (!g_dash[kOffDashShow] && !g_layout.migrateDash) return;
+    g_dash[kOffDashShow] = 1;
+    drawPass(gl, g_dash, 0, 0, width, height, width, height);
+    int advance = static_cast<int>(*g_prib.fontSize);
+    if (g_prib.charWidth && *g_prib.charWidth > 0 && *g_prib.charWidth < 32) {
+        if (g_layout.migrateDash && advance != *g_prib.charWidth)
+            loadDash(*g_prib.charWidth);
+        advance = *g_prib.charWidth;
+    }
+    int* sizes = at<int>(g_prib.module, kBoxSizeRanges[2].rva);
+    int centreEnd = dashLeft(Speed, width, advance) + sizes[0];
+    static int previousAdvance = 0, reports = 0;
+    if (advance != previousAdvance && reports < 8) {
+        previousAdvance = advance;
+        ++reports;
+        logf("pribluda: dash split, advance %d, centre %dx%d, oil %dx%d, fuel %dx%d",
+             advance, sizes[0], sizes[1], sizes[2], sizes[3], sizes[4], sizes[5]);
+    }
+    for (int i = 0; i < kElementCount; ++i) {
+        int part = dashPart(kElements[i].panel);
+        if (part < 0) continue;
+        int left = dashLeft(part, width, advance);
+        int pair = part == Oil ? 2 : part == Fuel ? 4 : 0;
+        int right = part == Speed || part == Gear ? dashLeft(part + 1, width, advance)
+                    : part == Rpm ? centreEnd : left + sizes[pair];
+        if (right > width) right = width;
+        auto& b = g_dashBoxes[part];
+        b = {left, 0, right - left, sizes[pair + 1] + 4};
+        if (elementShown(i)) presenterCaptureWidget(i, b.x, b.y, b.width, b.height);
+    }
+    if (!g_options.vrHudPlacementMode) clearWidget(gl);
+}
+
+void drawLayout(const GlFunctions& gl, int width, int height) {
+    drawPass(gl, g_panels, 0, 0, width, height, width, height);
+    for (int i = 0; i < kElementCount; ++i) {
+        if (dashPart(kElements[i].panel) < 0 || !elementShown(i)) continue;
+        Box b;
+        if (elementBox(i, width, height, b))
+            presenterDrawHudWidget(i, b.x, b.y, b.width, b.height);
+    }
+}
+
 void drawWidgetSources(const GlFunctions& gl, int width, int height) {
-    buildCopies(width, height);
     for (int i = 0; i < kElementCount; ++i) {
         int panel = kElements[i].panel;
-        if (panel < -1 || !elementShown(i) || !elementSelectable(i)) continue;
+        if (panel < 0 || !elementShown(i) || !elementSelectable(i)) continue;
         clearWidget(gl);
-        if (panel == -1) {
-            Box area = dashArea(width, height);
-            drawPass(gl, g_dash, 4, -4, area.width, height, area.width, height);
-        } else {
-            unsigned char config[kConfigSize];
-            std::memcpy(config, g_panels, sizeof(config));
-            for (int j = 0; j < kPanelCount; ++j) {
-                if (j != panel) setFlag(config, kPanels[j].show, 0);
-                setInt(config, kPanels[j].x, 4);
-                setInt(config, kPanels[j].y, 4);
-            }
-            drawPass(gl, config, 0, 0, width, height, width, height);
+        unsigned char config[kConfigSize];
+        std::memcpy(config, g_panels, sizeof(config));
+        for (int j = 0; j < kPanelCount; ++j) {
+            if (j != panel) setFlag(config, kPanels[j].show, 0);
+            setInt(config, kPanels[j].x, 4);
+            setInt(config, kPanels[j].y, 4);
         }
+        drawPass(gl, config, 0, 0, width, height, width, height);
         // The live box globals belong to the panel inside this pass.
         swapBoxSizes();
         Box box = {};
@@ -1490,7 +1654,11 @@ void pribludaDrawHud() {
         font = kPanelFontShare * static_cast<float>(g_layout.present ? width : monitorWidth);
         *g_prib.fontSize = font;
 
-        if (g_options.vrHudPlacementMode) {
+        if (g_layout.present) {
+            buildCopies(width, height);
+            captureDash(gl, width, height);
+        }
+        if (g_options.vrHudPlacementMode && g_layout.present) {
             drawWidgetSources(gl, width, height);
         } else if (g_layout.present) {
             drawLayout(gl, width, height);
@@ -1528,6 +1696,7 @@ void pribludaDrawHud() {
         g_tweak.panelHeight = height;
 
         presenterHudEnd();
+        migrateDash();
 
         if (!g_reportedPanelRate) {
             g_reportedPanelRate = true;
@@ -1763,9 +1932,9 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
     } else if (panel == kPanelMap) {
         fileX = mapFraction("X", 0.8, 0, 1);
         fileY = mapFraction("Y", 0.05, -1, 1);
-    } else if (panel < 0) {
-        fileX = readFraction("dash", "X");
-        fileY = readFraction("dash", "Y");
+    } else if (dashPart(panel) >= 0) {
+        fileX = readFraction(kDashSections[dashPart(panel)], "X");
+        fileY = readFraction(kDashSections[dashPart(panel)], "Y");
     } else {
         fileX = readFraction(kPanels[panel].section, kPanels[panel].xKey);
         fileY = readFraction(kPanels[panel].section, kPanels[panel].yKey);
@@ -1782,6 +1951,9 @@ bool pribludaElementReset(int element) {
     float y = 0.0f;
     if (!pribludaElementFilePosition(element, x, y)) return false;
     bool moved = pribludaElementSetPosition(element, x, y);
+    int part = dashPart(kElements[element].panel);
+    if (part >= 0)
+        return pribludaElementSetTextSize(element, static_cast<float>(dashScale(part))) || moved;
     if (kElements[element].panel == kPanelMap)
         return pribludaElementSetTextSize(element, static_cast<float>(
                    mapFraction("size", 1, 0.5, 4).value)) || moved;
@@ -1790,7 +1962,15 @@ bool pribludaElementReset(int element) {
     return moved || sized;
 }
 
+float pribludaDashScale(int element) {
+    if (element >= 0 && element < kElementCount && dashPart(kElements[element].panel) >= 0)
+        return static_cast<float>(g_layout.dashSize[dashPart(kElements[element].panel)]);
+    return 1;
+}
+
 float pribludaElementTextSize(int element) {
+    if (element >= 0 && element < kElementCount && dashPart(kElements[element].panel) >= 0)
+        return pribludaDashScale(element);
     if (element >= 0 && element < kElementCount && kElements[element].panel == kPanelMap)
         return static_cast<float>(g_layout.mapSize);
     if (element < 0 || element >= kElementCount || kElements[element].panel != kPanelDamage)
@@ -1803,7 +1983,9 @@ bool pribludaElementSetTextSize(int element, float size) {
     double value = size < kDamageMinSize ? kDamageMinSize
                    : size > kDamageMaxSize ? kDamageMaxSize
                                            : static_cast<double>(size);
-    double& scale = kElements[element].panel == kPanelMap ? g_layout.mapSize : g_layout.damageSize;
+    int panel = kElements[element].panel;
+    double& scale = dashPart(panel) >= 0 ? g_layout.dashSize[dashPart(panel)]
+                    : panel == kPanelMap ? g_layout.mapSize : g_layout.damageSize;
     if (static_cast<float>(value) == static_cast<float>(scale)) return false;
     scale = value;
     g_tweak.moved = true;
@@ -1825,19 +2007,6 @@ int pribludaElementShow(int element) {
 bool pribludaElementSetShow(int element, int show) {
     if (element < 0 || element >= kElementCount) return false;
     return setLiveShow(kElements[element].panel, show);
-}
-
-float pribludaDashWidth() {
-    return g_layout.dashWidth.set ? static_cast<float>(g_layout.dashWidth.value) : -1.0f;
-}
-
-bool pribludaSetDashWidth(float fraction) {
-    double value = fraction < 0.05f ? 0.05 : (fraction > 1.0f ? 1.0 : fraction);
-    if (g_layout.dashWidth.set && g_layout.dashWidth.value == value) return false;
-    g_layout.dashWidth.set = true;
-    g_layout.dashWidth.value = value;
-    g_tweak.moved = true;
-    return true;
 }
 
 void pribludaLayoutSave() { saveLayout(); }

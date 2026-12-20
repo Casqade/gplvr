@@ -1314,7 +1314,8 @@ bool widgetCorners(State& state, int index, bool& seat, float corners[4][3]) {
     placement.right = distance * std::cos(pitch) * std::sin(yaw);
     placement.down = -distance * std::sin(pitch);
     placement.ahead = distance * std::cos(pitch) * std::cos(yaw);
-    placement.width = base.width * pixelWidth / state.hudWidth * p.scale;
+    float scale = image.ready ? pribludaDashScale(index) : 1.0f;
+    placement.width = base.width * pixelWidth / state.hudWidth * p.scale * scale;
     panelCorners(placement, pixelHeight / pixelWidth, corners);
     return true;
 }
@@ -2520,7 +2521,7 @@ bool presenterHudBegin(int aspectWidth, int aspectHeight, int& width, int& heigh
 
 void presenterCaptureWidget(int element, int x, int y, int width, int height) {
     State& s = g_state;
-    if (!s.hudBound || !s.separateHud || element < 0 || element >= 16 ||
+    if (!s.hudBound || element < 0 || element >= 16 ||
         width <= 0 || height <= 0 || x < 0 || y < 0 ||
         width > s.hudWidth - x || height > s.hudHeight - y) {
         if (s.widgetErrors++ < 5)
@@ -2570,6 +2571,49 @@ void presenterCaptureWidget(int element, int x, int y, int width, int height) {
     if (!image.ready && s.widgetErrors++ < 5)
         logf("vr: widget %d capture failed, source %d target %d texture %d status %04X",
              element, source, bound, texture, status);
+}
+
+// Composite a cropped, premultiplied widget back onto the OpenXR panel.
+void presenterDrawHudWidget(int element, int x, int y, int width, int height) {
+    State& s = g_state;
+    if (!s.hudBound || element < 0 || element >= 16 || !s.widgets[element].ready) return;
+    auto& gl = s.gl;
+    if (!gl.texCoord2f || !gl.texEnvi || !gl.blendFunc || !gl.begin || !gl.end ||
+        !gl.vertex2f || !gl.ortho || !gl.loadIdentity || !gl.enable) {
+        if (s.widgetErrors++ < 5) logf("vr: missing GL functions for HUD widget composition");
+        return;
+    }
+    gl.pushAttrib(GL_ALL_ATTRIB_BITS);
+    gl.viewport(0, 0, s.hudWidth, s.hudHeight);
+    gl.matrixMode(GL_PROJECTION);
+    gl.pushMatrix();
+    gl.loadIdentity();
+    gl.ortho(0, s.hudWidth, s.hudHeight, 0, -1, 1);
+    gl.matrixMode(GL_MODELVIEW);
+    gl.pushMatrix();
+    gl.loadIdentity();
+    gl.disable(GL_DEPTH_TEST);
+    gl.disable(GL_ALPHA_TEST);
+    gl.disable(GL_SCISSOR_TEST);
+    gl.disable(GL_CULL_FACE);
+    gl.disable(GL_FOG);
+    gl.enable(GL_BLEND);
+    gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    gl.enable(GL_TEXTURE_2D);
+    gl.bindTexture(GL_TEXTURE_2D, s.widgets[element].texture);
+    gl.texEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    float l = static_cast<float>(x), r = static_cast<float>(x + width);
+    float t = static_cast<float>(y), b = static_cast<float>(y + height);
+    gl.begin(GL_QUADS);
+    gl.texCoord2f(0, 1); gl.vertex2f(l, t);
+    gl.texCoord2f(1, 1); gl.vertex2f(r, t);
+    gl.texCoord2f(1, 0); gl.vertex2f(r, b);
+    gl.texCoord2f(0, 0); gl.vertex2f(l, b);
+    gl.end();
+    gl.popMatrix();
+    gl.matrixMode(GL_PROJECTION);
+    gl.popMatrix();
+    gl.popAttrib();
 }
 
 void presenterHudEnd() {

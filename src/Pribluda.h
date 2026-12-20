@@ -142,8 +142,7 @@ bool pribludaElementFilePosition(int element, float& x, float& y);
 // Back to the file's position, and its text size where it has one.
 bool pribludaElementReset(int element);
 
-// The damage table's text size, as a multiple of the panel's own: the one element whose text gplvr
-// draws. -1 for every other.
+// Scale of a dash instrument, damage table or map. Other widgets return -1.
 float pribludaElementTextSize(int element);
 bool  pribludaElementSetTextSize(int element, float size);
 
@@ -155,12 +154,11 @@ int  pribludaElementShowMax(int element);
 int  pribludaElementShow(int element);
 bool pribludaElementSetShow(int element, int show);
 
-// The dash's width, as a fraction of the panel. -1 when the file gives none.
-float pribludaDashWidth();
-bool  pribludaSetDashWidth(float fraction);
+// Scale applied after cropping Pribluda's native dash. Other widgets return 1.
+float pribludaDashScale(int element);
 
 // Write the layout to gplvr_pribluda.ini, as leaving the keyboard mode does: every
-// position, the dash's width, the damage table's size and every show flag the file sets.
+// position, widget sizes and every show flag the file sets.
 void pribludaLayoutSave();
 
 // True while the KEYBOARD tweak mode holds the panel. The tweak API refuses while it does.

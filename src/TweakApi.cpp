@@ -406,9 +406,6 @@ TweakRange hudElementRange(TweakAxis axis, int32_t index) {
         return range;
     }
     if (axis == TweakAxis::Size) {
-        // The damage table's text, when it is the element. Otherwise the dash's width: those two
-        // have a size of their own, and everything else is as big as the text pribluda last drew
-        // into it.
         float text = pribludaElementTextSize(element);
         if (text >= 0.0f) {
             range.exists = true;
@@ -421,16 +418,6 @@ TweakRange hudElementRange(TweakAxis axis, int32_t index) {
             range.unit = "x default scale";
             return range;
         }
-        const float width = pribludaDashWidth();
-        if (width < 0.0f) return range;
-        range.exists = true;
-        range.minimum = 0.05f;
-        range.maximum = 1.0f;
-        range.rate = 0.25f;
-        range.step = 0.01f;
-        range.current = width;
-        range.defaultValue = width;
-        range.unit = "of the panel";
         return range;
     }
 
@@ -560,9 +547,7 @@ bool applyHudElement(const TweakCommand& command) {
         return pribludaSetWidgetPose(element, p);
     }
     if (command.axis == TweakAxis::Size)
-        return pribludaElementTextSize(element) >= 0.0f
-                   ? pribludaElementSetTextSize(element, value)
-                   : pribludaSetDashWidth(value);
+        return pribludaElementSetTextSize(element, value);
     if (command.axis == TweakAxis::Show)
         return pribludaElementSetShow(element, static_cast<int>(value + 0.5f));
 
@@ -964,14 +949,10 @@ const TweakBinding kHudElementBindings[] = {
     {TweakTarget::HudElement, TweakInputAxis::PointerV, TweakInputButton::None,
      TweakInputButton::Squeeze, TweakAxis::Y, TweakAction::None, TweakMode::Absolute, 1.0f,
      "HOLD the grip: the pointer drags the selected readout"},
-    // The dash's or the damage table's size, and this is one of the two bindings left open. It
-    // shares the trigger with Select below, so pressing the trigger to start sizing also selects
-    // whatever the pointer happened to be over -- harmless, because selecting changes nothing,
-    // but it is the reason this row is marked undecided rather than settled.
+    // The trigger also selects the widget under the pointer.
     {TweakTarget::HudElement, TweakInputAxis::StickY, TweakInputButton::None,
      TweakInputButton::Trigger, TweakAxis::Size, TweakAction::None, TweakMode::Rate, 1.0f,
-     "UNDECIDED -- trigger held: stick forward/back widens/narrows the dash readout, or makes the "
-     "selected damage table or track map bigger/smaller"},
+     "trigger held: stick forward/back resizes a dash instrument, damage table or track map"},
     {TweakTarget::HudElement, TweakInputAxis::StickX, TweakInputButton::None,
      TweakInputButton::None, TweakAxis::X, TweakAction::None, TweakMode::Rate, 1.0f,
      "stick left and right moves the selected readout"},
