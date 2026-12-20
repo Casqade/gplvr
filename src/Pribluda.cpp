@@ -170,12 +170,12 @@ constexpr const char* kDefaultLayout =
     "[dash_gear]\r\nshow = 1\r\nX =0.4985\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
     "[dash_rpm]\r\nshow = 1\r\nX =0.5122\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
     "[dash_fuel]\r\nshow = 1\r\nX =0.7959\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
-    "[damage]\r\n"
+    "[gplvr_damage]\r\n"
     "; VR and flat (when flatDamageOverlay = 1): show = 0 off, 1 driving effects, 2 full.\r\n"
     "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner, size its\r\n"
     "; text against the other widgets', 0.5 to 4.\r\n"
     "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n"
-    "\r\n[map]\r\n"
+    "\r\n[gplvr_map]\r\n"
     "; Full circuit in VR and flat mode. X/Y position, size 1 = 30% of the shorter side.\r\n"
     "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n";
 
@@ -416,13 +416,13 @@ Fraction readFraction(const char* section, const char* key) {
 }
 
 Fraction mapFraction(const char* key, double fallback, double low, double high) {
-    Fraction f = readFraction("map", key);
+    Fraction f = readFraction("gplvr_map", key);
     if (!f.set || !(f.value >= low && f.value <= high)) return {true, fallback};
     return f;
 }
 
 void loadMap() {
-    g_layout.circuit.show = readInt("map", "show") != 0;
+    g_layout.circuit.show = readInt("gplvr_map", "show") != 0;
     g_layout.circuit.x = mapFraction("X", 0.8, 0, 1);
     g_layout.circuit.y = mapFraction("Y", 0.05, -1, 1);
     g_layout.mapSize = mapFraction("size", 1, 0.5, 4).value;
@@ -431,7 +431,7 @@ void loadMap() {
 
 // The damage table's text size as the file has it, or the default for a file without the line.
 double readDamageSize() {
-    Fraction size = readFraction("damage", "size");
+    Fraction size = readFraction("gplvr_damage", "size");
     if (!size.set) return kDamageDefaultSize;
     if (size.value < kDamageMinSize) return kDamageMinSize;
     return size.value > kDamageMaxSize ? kDamageMaxSize : size.value;
@@ -496,8 +496,8 @@ void loadLayout() {
     // The damage table, with its default place when the file predates it. Saving the layout
     // writes the section in.
     g_layout.damage.show = pribludaReadDamageShow();
-    g_layout.damage.x = readFraction("damage", "X");
-    g_layout.damage.y = readFraction("damage", "Y");
+    g_layout.damage.x = readFraction("gplvr_damage", "X");
+    g_layout.damage.y = readFraction("gplvr_damage", "Y");
     if (!g_layout.damage.x.set) g_layout.damage.x = {true, kDamageDefaultX};
     if (!g_layout.damage.y.set) g_layout.damage.y = {true, kDamageDefaultY};
     g_layout.damageSize = readDamageSize();
@@ -1285,19 +1285,19 @@ void saveLayout() {
         writeShow(kPanels[i].section, kPanels[i].showKey, i, written, failed, error);
     }
     if (!g_options.vrHudPlacementMode) {
-        writeFraction("damage", "X", g_layout.damage.x, written, failed, error);
-        writeFraction("damage", "Y", g_layout.damage.y, written, failed, error);
+        writeFraction("gplvr_damage", "X", g_layout.damage.x, written, failed, error);
+        writeFraction("gplvr_damage", "Y", g_layout.damage.y, written, failed, error);
         char size[32] = {};
         _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.damageSize);
-        writeValue("damage", "size", size, written, failed, error);
-        writeFraction("map", "X", g_layout.circuit.x, written, failed, error);
-        writeFraction("map", "Y", g_layout.circuit.y, written, failed, error);
+        writeValue("gplvr_damage", "size", size, written, failed, error);
+        writeFraction("gplvr_map", "X", g_layout.circuit.x, written, failed, error);
+        writeFraction("gplvr_map", "Y", g_layout.circuit.y, written, failed, error);
         _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.mapSize);
-        writeValue("map", "size", size, written, failed, error);
+        writeValue("gplvr_map", "size", size, written, failed, error);
     }
     writeDash(!g_options.vrHudPlacementMode, written, failed, error);
-    writeShow("damage", "show", kPanelDamage, written, failed, error);
-    writeShow("map", "show", kPanelMap, written, failed, error);
+    writeShow("gplvr_damage", "show", kPanelDamage, written, failed, error);
+    writeShow("gplvr_map", "show", kPanelMap, written, failed, error);
     for (int i = 0; i < kElementCount; ++i) {
         if (!g_poseDirty[i]) continue;
         auto p = g_poses[i];
@@ -1548,7 +1548,7 @@ void pribludaMapBox(int width, int height, int& x, int& y, int& side) {
 int pribludaReadDamageShow() {
     char path[MAX_PATH] = {};
     pathsOwnFile(path, sizeof(path), kLayoutFile);
-    UINT show = GetPrivateProfileIntA("damage", "show", 1, path);
+    UINT show = GetPrivateProfileIntA("gplvr_damage", "show", 1, path);
     return show <= 2 ? static_cast<int>(show) : 1;
 }
 
@@ -1925,8 +1925,8 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
     Fraction fileX;
     Fraction fileY;
     if (panel == kPanelDamage) {
-        fileX = readFraction("damage", "X");
-        fileY = readFraction("damage", "Y");
+        fileX = readFraction("gplvr_damage", "X");
+        fileY = readFraction("gplvr_damage", "Y");
         if (!fileX.set) fileX = {true, kDamageDefaultX};
         if (!fileY.set) fileY = {true, kDamageDefaultY};
     } else if (panel == kPanelMap) {

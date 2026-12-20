@@ -3032,7 +3032,7 @@ void loadOptions(const char* fileName) {
          g_options.flatDamageOverlay ? 1 : 0, g_options.flatDamageOverlayX,
          g_options.flatDamageOverlayY, g_options.flatDamageOverlaySize,
          g_options.flatDamageOverlay
-             ? "flat damage display follows [damage] show in gplvr_pribluda.ini"
+             ? "flat damage display follows [gplvr_damage] show in gplvr_pribluda.ini"
              : "no damage table in flat mode");
     logf("options: exitMode=%d (%s)", g_options.exitMode,
          g_options.exitMode == 0   ? "vanilla: the credits roll, Alt+F4 and Close do nothing"

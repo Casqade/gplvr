@@ -787,7 +787,7 @@ struct Options {
     // Flat mode: the player car's damage table (DamageOverlay.h) over the frame while driving. X
     // and Y are its top-left corner in fractions of the frame, and Size multiplies its text, which
     // is a fiftieth of the frame's height at 1. In VR the table is a widget on the Pribluda panel
-    // instead, placed, sized and shown from gplvr_pribluda.ini's [damage] section.
+    // instead, placed, sized and shown from gplvr_pribluda.ini's [gplvr_damage] section.
     bool  flatDamageOverlay = true;
     float flatDamageOverlayX = 0.01f;
     float flatDamageOverlayY = 0.33f;
