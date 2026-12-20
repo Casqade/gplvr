@@ -19,7 +19,7 @@ constexpr const char kFileName[] = "gplvr_camera.ini";
 constexpr const char kFlatFileName[] = "gplvr_camera_flat.ini";
 constexpr const char kFlatHeader[] =
     "; Flat cockpit positions in metres, one section per car, e.g. [cars67/lotus].\r\n"
-    "; Delete a section to reset that car's forward, up and right offsets.\r\n\r\n";
+    "; fovOffset adds horizontal degrees after widescreen correction. Delete a section to reset.\r\n\r\n";
 constexpr const char kFileHeader[] =
     "; gplvr_camera.ini -- cockpit camera positions, written by gplvr's camera position mode.\r\n"
     "; One section per car: [<car-set folder>/<team folder>], lower case, e.g. [cars67/lotus].\r\n"
@@ -47,6 +47,9 @@ struct Config {
     bool     edited = false;
     int      selected = kCameraForward;
     unsigned generation = 0;
+    float    fovBase = 0;
+    float    fovOffset = 0;
+    float    savedFovOffset = 0;
 };
 
 Config g_config;
@@ -71,6 +74,12 @@ const char* ensurePath() {
 }
 
 void formatOffset(const float value[kCameraDirections], char* out, size_t size) {
+    if (!g_options.vr) {
+        _snprintf_s(out, size, _TRUNCATE, "right %.3f up %.3f forward %.3f m, FOV offset %+.2f deg",
+                    value[kCameraRight], value[kCameraUp], value[kCameraForward],
+                    g_config.fovOffset);
+        return;
+    }
     _snprintf_s(out, size, _TRUNCATE, "right %.3f up %.3f forward %.3f m, scale %.3f",
                 value[kCameraRight], value[kCameraUp], value[kCameraForward],
                 value[kCameraScale]);
@@ -83,9 +92,16 @@ int savedDirections() {
 // Missing values keep their defaults.
 void loadKey() {
     Config& c = g_config;
+    c.fovBase = c.fovOffset = c.savedFovOffset = 0;
     setDefaults(c.file);
     if (c.key[0]) {
         const char* path = ensurePath();
+        if (!g_options.vr) {
+            char text[32] = {};
+            GetPrivateProfileStringA(c.key, "fovOffset", "0", text, sizeof(text), path);
+            float offset = static_cast<float>(atof(text));
+            if (offset >= -180 && offset <= 180) c.fovOffset = c.savedFovOffset = offset;
+        }
         for (int direction = 0; direction < savedDirections(); ++direction) {
             char fallback[16] = {};
             _snprintf_s(fallback, sizeof(fallback), _TRUNCATE, "%.3f",
@@ -115,6 +131,7 @@ void ensureFile(const char* path) {
 
 void cameraConfigReset() {
     Config& c = g_config;
+    c.fovBase = c.fovOffset = c.savedFovOffset = 0;
     c.path[0] = '\0';
     c.team = -2;
     c.carSet[0] = '\0';
@@ -162,6 +179,35 @@ float cameraConfigValue(int direction) {
     return g_config.live[direction];
 }
 
+static void updateEdited() {
+    Config& c = g_config;
+    c.edited = c.fovOffset != c.savedFovOffset || std::memcmp(c.live, c.file, sizeof(c.live)) != 0;
+}
+
+static float limitFov(float degrees) {
+    return degrees < 20 ? 20 : degrees > 170 ? 170 : degrees;
+}
+
+float cameraFlatFov(float radians) {
+    Config& c = g_config;
+    c.fovBase = radians > 0 && radians < 3.141593f ? radians * 57.29578f : 0;
+    if (!c.fovBase || !c.fovOffset) return radians;
+    return limitFov(c.fovBase + c.fovOffset) / 57.29578f;
+}
+
+void cameraFlatFovMove(float degrees) {
+    Config& c = g_config;
+    if (!c.fovBase || !degrees) return;
+    float current = limitFov(c.fovBase + c.fovOffset);
+    c.fovOffset = limitFov(current + degrees) - c.fovBase;
+    updateEdited();
+}
+
+void cameraFlatFovReset() {
+    g_config.fovOffset = 0;
+    updateEdited();
+}
+
 bool cameraConfigSetValue(int direction, float value) {
     Config& c = g_config;
     if (direction < 0 || direction >= kCameraDirections) return false;
@@ -170,7 +216,7 @@ bool cameraConfigSetValue(int direction, float value) {
     c.live[direction] = value;
     // Edited while it differs from the file, so a discard that puts every value back by hand
     // leaves nothing to save.
-    c.edited = std::memcmp(c.live, c.file, sizeof(c.live)) != 0;
+    updateEdited();
     return true;
 }
 
@@ -206,6 +252,7 @@ void cameraConfigDiscard(const char* why) {
     char previous[96];
     formatOffset(c.live, previous, sizeof(previous));
     std::memcpy(c.live, c.file, sizeof(c.live));
+    c.fovOffset = c.savedFovOffset;
     char restored[96];
     formatOffset(c.live, restored, sizeof(restored));
     logf("camera config: the edited position (%s) was DISCARDED%s%s -- %s is unchanged, back to "
@@ -291,6 +338,14 @@ void cameraConfigSave() {
     ensureFile(path);
     int   failed = 0;
     DWORD error = 0;
+    if (!g_options.vr) {
+        char text[32] = {};
+        _snprintf_s(text, sizeof(text), _TRUNCATE, "%.3f", c.fovOffset);
+        if (!WritePrivateProfileStringA(c.key, "fovOffset", text, path)) {
+            ++failed;
+            error = GetLastError();
+        }
+    }
     for (int direction = 0; direction < savedDirections(); ++direction) {
         char text[32] = {};
         _snprintf_s(text, sizeof(text), _TRUNCATE, "%.3f", c.live[direction]);
@@ -302,11 +357,12 @@ void cameraConfigSave() {
     if (failed) {
         logf("camera config: %d of %d values for [%s] could not be written to %s (error %lu) -- "
              "the position stays until the game exits",
-             failed, savedDirections(), c.key, path, error);
+             failed, savedDirections() + (g_options.vr ? 0 : 1), c.key, path, error);
         return;
     }
     c.edited = false;
     std::memcpy(c.file, c.live, sizeof(c.file));
+    c.savedFovOffset = c.fovOffset;
     logf("camera config: saved for %s to %s -- %s", c.key, path, offset);
 }
 

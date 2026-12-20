@@ -111,7 +111,7 @@ void localToWorld(const float m[9], float lx, float ly, float lz, float& wx, flo
                   float& wz);
 
 // Resolve the flat cockpit preset before horizon lock and mouse look.
-bool flatCameraOffset(const float orientation[9], float world[3]);
+bool flatCameraOffset(const float orientation[9], float world[3], bool& cockpit);
 
 // Records what stereo needs from discovery. Safe to call with an incomplete binding:
 // stereo simply stays unavailable and the frame hook falls back to a single render.

@@ -34,6 +34,9 @@ const HotkeyBinding kBindings[] = {
     {"vrMouseLookKey", "Mouse look", &g_options.vrMouseLookKey, true, false, false},
     {"vrHudLayerKey", "Pribluda panel", &g_options.vrHudLayerKey, true, false, false},
     {"vrHudTweakKey", "Pribluda layout", &g_options.vrHudTweakKey, true, false, true},
+    // Flat-only bindings stay outside the VR menu's save and clash checks.
+    {"flatCameraFovIncreaseKey", "Increase FOV", &g_options.flatCameraFovIncreaseKey, false, false, false},
+    {"flatCameraFovDecreaseKey", "Decrease FOV", &g_options.flatCameraFovDecreaseKey, false, false, false},
 };
 constexpr int kBindingCount = static_cast<int>(sizeof(kBindings) / sizeof(kBindings[0]));
 
@@ -174,7 +177,7 @@ void assignButton(int index, const JoyButton& button, char* notice, size_t size)
     g_heldButton = button;
     logf("hotkeys: %s's button = %s", kBindings[index].name, name);
     char taken[128] = {};
-    for (int i = 0; i < kBindingCount; ++i) {
+    for (int i = 0; i < hotkeyBindingCount(); ++i) {
         if (i == index || !joyButtonSame(g_buttons[i], button)) continue;
         g_buttons[i] = JoyButton{};
         logf("hotkeys: %s's button unbound -- %s took it", kBindings[i].name,
@@ -199,6 +202,7 @@ void pollCamera() {
     if (seconds > 0.1) seconds = 0.1;
 
     float move[kCameraDirections] = {};
+    float zoom = 0;
     bool  any = false;
     bool  usable = !windowInFrontEnd() && !vrMenuActive() && cameraConfigKey() &&
                    !hotkeyCaptureBusy();
@@ -206,15 +210,16 @@ void pollCamera() {
         g_cameraMoving = false;
         for (int direction = 0; direction < kCameraScale; ++direction)
             cameraConfigSetValue(direction, cameraConfigDefault(direction));
+        if (!g_options.vr) cameraFlatFovReset();
         cameraConfigSave();
         return;
     }
     if (usable) {
         bool typingChecked = false;
         bool typing = false;
-        for (const CameraAction& action : kCameraActions) {
-            int  index = indexOf(action.value);
-            int  key = *action.value;
+        auto pressed = [&](const int* value) {
+            int  index = indexOf(value);
+            int  key = *value;
             bool held = buttonActive(index);
             if (!held && keyHeld(key) && !hotkeyOwnedByMode(static_cast<unsigned>(key))) {
                 if (!typingChecked) {
@@ -223,7 +228,15 @@ void pollCamera() {
                 }
                 held = !typing;
             }
-            if (!held) continue;
+            return held;
+        };
+        if (!g_options.vr) {
+            if (pressed(&g_options.flatCameraFovIncreaseKey)) zoom += 1;
+            if (pressed(&g_options.flatCameraFovDecreaseKey)) zoom -= 1;
+            any = zoom != 0;
+        }
+        for (const CameraAction& action : kCameraActions) {
+            if (!pressed(action.value)) continue;
             move[action.direction] += action.sign;
             any = true;
         }
@@ -231,6 +244,7 @@ void pollCamera() {
     if (any) {
         if (!g_cameraMoving) logf("camera keys: moving the camera for %s", cameraConfigKey());
         g_cameraMoving = true;
+        if (zoom) cameraFlatFovMove(zoom * g_options.flatCameraFovSpeed * static_cast<float>(seconds));
         float step = g_options.vrCameraMoveSpeed * static_cast<float>(seconds);
         for (int direction = 0; direction < kCameraDirections; ++direction)
             if (move[direction] != 0.0f)
@@ -246,7 +260,9 @@ void pollCamera() {
 
 }  // namespace
 
-int hotkeyBindingCount() { return kBindingCount; }
+int hotkeyBindingCount() {
+    return g_options.vr ? indexOf(&g_options.flatCameraFovIncreaseKey) : kBindingCount;
+}
 
 const HotkeyBinding& hotkeyBinding(int index) {
     if (index < 0 || index >= kBindingCount) index = 0;
@@ -326,7 +342,8 @@ void hotkeyResolveClash(const int* value, char* notice, size_t size) {
     notice[0] = '\0';
     const HotkeyBinding* changed = hotkeyBindingOf(value);
     if (!changed || changed->chord || !*value) return;
-    for (const HotkeyBinding& other : kBindings) {
+    for (int i = 0; i < hotkeyBindingCount(); ++i) {
+        const HotkeyBinding& other = kBindings[i];
         if (&other == changed || other.chord || *other.value != *value) continue;
         *other.value = 0;
         logf("hotkeys: %s unbound -- %s took its key", other.name, changed->name);
@@ -351,7 +368,7 @@ void hotkeyBindingsLoad(const char* path) {
     // The default is the default-constructed Options' value, at the same offset from its base.
     static const Options defaults;
     int buttons = 0;
-    for (int i = 0; i < kBindingCount; ++i) {
+    for (int i = 0; i < hotkeyBindingCount(); ++i) {
         const HotkeyBinding& binding = kBindings[i];
         auto offset = reinterpret_cast<const char*>(binding.value) -
                       reinterpret_cast<const char*>(&g_options);

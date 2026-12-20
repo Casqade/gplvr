@@ -438,6 +438,9 @@ struct Options {
     int vrCameraLeftKey = 0;
     int vrCameraRightKey = 0;
     int vrCameraResetKey = 0;
+    int flatCameraFovIncreaseKey = 0;
+    int flatCameraFovDecreaseKey = 0;
+    float flatCameraFovSpeed = 15.0f;
     // Metres a second the camera keys move it, above 0 and at most 1.
     float vrCameraMoveSpeed = 0.10f;
 

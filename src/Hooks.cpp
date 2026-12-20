@@ -19,6 +19,7 @@
 #include "MenuScale.h"
 #include "MirrorCache.h"
 #include "CameraConfig.h"
+#include "GplShiftFov.h"
 #include "MirrorConfig.h"
 #include "MirrorTarget.h"
 #include "MirrorUv.h"
@@ -1838,9 +1839,27 @@ static bool applyFlatHorizonLock(float orientation[9]) {
     return true;
 }
 
+static void logGplShiftPresence(const char* phase) {
+    HMODULE module = GetModuleHandleA("GPLshift.dll");
+    if (!module) {
+        logf("GPLshift.dll: not loaded at %s", phase);
+        return;
+    }
+    char file[MAX_PATH];
+    DWORD length = GetModuleFileNameA(module, file, MAX_PATH);
+    logf("GPLshift.dll: loaded at %s from %s", phase,
+         length && length < MAX_PATH ? file : "(path unavailable)");
+}
+
 void __cdecl sceneRenderHook(void* params) {
     frameBudgetSceneBegin();
     ++g_sceneHookCalls;
+    // GPL can load plugins after gplvr attaches.
+    static bool checkedPlugins = false;
+    if (!checkedPlugins) {
+        checkedPlugins = true;
+        logGplShiftPresence("first scene");
+    }
 
     // Which task are we on? Asked from inside the running game via the exe's own
     // inBackground/inForeground/inServer exports, because the call chain to the renderer
@@ -1933,8 +1952,9 @@ void __cdecl sceneRenderHook(void* params) {
     std::memcpy(savedOrientation, scene->orientation, sizeof(savedOrientation));
     float savedEye[] = {scene->eyeX, scene->eyeY, scene->eyeZ};
     float offset[3];
-    bool moved = !g_options.vr && !windowInFrontEnd() &&
-                 flatCameraOffset(savedOrientation, offset);
+    bool flatView = !g_options.vr && !windowInFrontEnd();
+    bool cockpit = false;
+    bool moved = flatView && flatCameraOffset(savedOrientation, offset, cockpit);
     if (moved) {
         scene->eyeX += offset[0];
         scene->eyeY += offset[1];
@@ -1948,7 +1968,12 @@ void __cdecl sceneRenderHook(void* params) {
     // sceneRender stamps p[40] onto whatever camera sits in p[2] on the line before
     // cameraBind, which is why writing it here reaches the projection at all.
     float savedFov = scene->mainFov;
-    bool  fovCorrected = !g_options.vr && windowCorrectMainFov(savedFov, scene->mainFov);
+    if (flatView) {
+        if (g_options.widescreenFix && !(cockpit && shiftFovActive(savedFov)))
+            windowCorrectMainFov(savedFov, scene->mainFov);
+        if (cockpit && cameraConfigKey()) scene->mainFov = cameraFlatFov(scene->mainFov);
+    }
+    bool fovCorrected = scene->mainFov != savedFov;
 
     if (g_options.vr && stereoRender(scene, &callOriginalSceneRender)) {
         g_stereoRenderedFrame = true;
@@ -2639,9 +2664,6 @@ void loadOptions(const char* fileName) {
              "naming what refused. Until they exist every frame renders, as before.",
              g_options.mirrorUpdateInterval);
     }
-    // Every hotkey's line, a key or a wheel/joystick button (HotkeyBind.h), before anything
-    // below reads or zeroes one.
-    hotkeyBindingsLoad(path);
     GetPrivateProfileStringA("gplvr", "vrMirrorTweakAngleSpeed", "10.0", text, sizeof(text),
                              path);
     g_options.vrMirrorTweakAngleSpeed = static_cast<float>(atof(text));
@@ -2688,6 +2710,12 @@ void loadOptions(const char* fileName) {
                  runtime);
         }
     }
+    // The active mode determines whether the flat FOV buttons need joystick polling.
+    hotkeyBindingsLoad(path);
+    GetPrivateProfileStringA("gplvr", "flatCameraFovSpeed", "15", text, sizeof(text), path);
+    g_options.flatCameraFovSpeed = static_cast<float>(atof(text));
+    if (!(g_options.flatCameraFovSpeed > 0 && g_options.flatCameraFovSpeed <= 180))
+        g_options.flatCameraFovSpeed = 15.0f;
     GetPrivateProfileStringA("gplvr", "vrCameraMoveSpeed", "0.10", text, sizeof(text), path);
     g_options.vrCameraMoveSpeed = static_cast<float>(atof(text));
     if (!(g_options.vrCameraMoveSpeed > 0.0f) || g_options.vrCameraMoveSpeed > 1.0f)
@@ -3099,6 +3127,7 @@ void loadOptions(const char* fileName) {
          g_options.vrMouseLook ? 1 : 0, g_options.vrMouseLookSensitivity,
          g_options.vrMouseLookInvertPitch ? 1 : 0, g_options.vrMouseLookKey);
     logf("options: vr=%d (from %s)", g_options.vr, path);
+    logGplShiftPresence("startup");
     logf("options: window=%dx%d at %d,%d windowScreen=%d menuFilter=%d enableLetterbox=%d "
          "widescreenFix=%d renderWhenUnfocused=%d%s",
          g_options.windowWidth, g_options.windowHeight, g_options.windowX,

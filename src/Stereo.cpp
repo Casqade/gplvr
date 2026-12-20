@@ -1348,12 +1348,13 @@ void localToWorld(const float m[9], float lx, float ly, float lz, float& wx, flo
     wz = m[6] * lx + m[7] * ly + m[8] * lz;
 }
 
-bool flatCameraOffset(const float orientation[9], float world[3]) {
+bool flatCameraOffset(const float orientation[9], float world[3], bool& cockpit) {
+    cockpit = cockpitCamera();
     int driver = -1, team = -1;
     const char* reason = nullptr;
     if (!rebase(kViewCameraMode)) {
         reason = "the camera mode cannot be located";
-    } else if (!cockpitCamera()) {
+    } else if (!cockpit) {
         if (cameraConfigKey()) cameraConfigViewedTeam(-1, "outside cockpit view");
         return false;
     } else if (!viewedTeam(driver, team, reason)) {

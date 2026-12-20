@@ -17,7 +17,7 @@ namespace gplvr {
 //     forward=0.050
 //     scale=1.000
 //
-// Flat mode uses gplvr_camera_flat.ini with the same section names and three offsets.
+// Flat mode uses gplvr_camera_flat.ini with the same positions and a horizontal FOV offset.
 // A car with no section sits where GPL puts it. Everything runs on the render thread.
 //
 // THE SCALE is vrWorldScale for this car alone, multiplied into it: above 1 the cockpit and the
@@ -40,6 +40,11 @@ enum CameraDirection {
 };
 constexpr float kCameraMinScale = 0.25f;
 constexpr float kCameraMaxScale = 4.0f;
+
+// Flat cockpit only. Apply after the view's aspect correction, in horizontal degrees.
+float cameraFlatFov(float radians);
+void cameraFlatFovMove(float degrees);
+void cameraFlatFovReset();
 
 // What a value is when the car has no section: 0 m, or a scale of 1.
 inline float cameraConfigDefault(int direction) { return direction == kCameraScale ? 1.0f : 0.0f; }
