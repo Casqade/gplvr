@@ -545,7 +545,7 @@ MenuRow g_rows[] = {
      0, 1, 1, "Heading-up rotates the track with the viewed car.\nLocal view shows 75% ahead and 25% behind.",
      kTabCockpit, pribludaSetupOffered},
     {"Map zoom", kRowNamedInt, kCommandNone, nullptr, &g_mapZoom, nullptr,
-     0, kMapMaxZoomMetres, 100, "Vertical distance in 100 m steps.\nMove left to zero for the full circuit.",
+     kMapAdaptiveZoom, kMapMaxZoomMetres, 100, "<Full: Adaptive zooms out with speed (300-1500 m).\n>Full: fixed distance in 100 m steps.",
      kTabCockpit, pribludaSetupOffered},
     {"Map race positions", kRowToggleBool, kCommandNone, &g_mapPositions, nullptr, nullptr,
      0, 0, 0, "Show position numbers inside map markers in live races.\nGPL's timing updates can lag an overtake.",
@@ -1727,6 +1727,7 @@ const char* namedValue(const MenuRow& row) {
         return g_options.vrHudPlacementMode ? "Spherical" : "Flat";
     if (row.intValue == &g_mapOrientation) return g_mapOrientation ? "Heading-up" : "North-up";
     if (row.intValue == &g_mapZoom) {
+        if (g_mapZoom == kMapAdaptiveZoom) return "Adaptive";
         if (!g_mapZoom) return "Full";
         static char metres[24];
         _snprintf_s(metres, sizeof(metres), _TRUNCATE, "%d m", g_mapZoom);
@@ -2531,6 +2532,8 @@ void adjustWithStick(const VrHandInput& hand, float seconds) {
         // value and not one unit: 0 to 90 in fifteens is seven pushes, not ninety.
         int grain = item.step > 1.0f ? static_cast<int>(item.step) : 1;
         int value = *item.intValue + step * grain;
+        // A custom ini distance can fall between the menu's 100 m steps.
+        if (item.intValue == &g_mapZoom && *item.intValue > 0 && value < 0) value = 0;
         // CLAMPED, NOT WRAPPED. It used to wrap so a two-value setting was one push either
         // way -- but the two-value settings are toggles now and have their own kinds, and on
         // a range a wrap means holding the stick left eventually jumps to the maximum. A

@@ -60,6 +60,7 @@ struct Map {
     float diameter = 0;
     uintptr_t viewedRecord = 0;
     Point up = {0, 1};
+    float adaptiveSpan = 300;
     std::chrono::steady_clock::time_point headingTime{};
     Car cars[20];
     int count = 0;
@@ -515,7 +516,18 @@ void sampleHazards() {
     }
 }
 
-void updateHeading(uintptr_t record, Car car) {
+void updateMapView(uintptr_t record, Car car, float speed) {
+    auto now = std::chrono::steady_clock::now();
+    float dt = std::chrono::duration<float>(now - map.headingTime).count();
+    float dx = car.position.x - map.cars[0].position.x;
+    float dy = car.position.y - map.cars[0].position.y;
+    bool continuous = record == map.viewedRecord && dt < 0.25f && dx * dx + dy * dy < 2500;
+    // Smooth once per scene so both eyes use the same span. Keep more
+    // of the approach in view during braking than during acceleration.
+    float target = 300 + 16 * std::fmin(75.0f, std::fmax(0.0f, speed));
+    float tau = target > map.adaptiveSpan ? 0.4f : 1.2f;
+    map.adaptiveSpan = continuous
+        ? target + (map.adaptiveSpan - target) * std::exp(-dt / tau) : target;
     Point f = car.forward;
     float length = std::sqrt(f.x * f.x + f.y * f.y);
     if (!(length > 0.05f && length < 1.1f)) {
@@ -523,12 +535,7 @@ void updateHeading(uintptr_t record, Car car) {
         return;
     }
     f = {f.x / length, f.y / length};
-    auto now = std::chrono::steady_clock::now();
-    float dt = std::chrono::duration<float>(now - map.headingTime).count();
-    float dx = car.position.x - map.cars[0].position.x;
-    float dy = car.position.y - map.cars[0].position.y;
-    if (record == map.viewedRecord && dt < 0.25f && dx * dx + dy * dy < 2500 &&
-        f.x * map.up.x + f.y * map.up.y > 0.5f) {
+    if (continuous && f.x * map.up.x + f.y * map.up.y > 0.5f) {
         float keep = std::exp(-dt / 0.065f);
         f.x += keep * (map.up.x - f.x);
         f.y += keep * (map.up.y - f.y);
@@ -656,7 +663,7 @@ void trackMapSample(const SceneParams* scene) {
                    read<float>(record + 12), read<float>(record + 36),
                    live ? read<uintptr_t>(cars + offset + 780) : 0};
         alignCrossing(offset / 1544, car, now);
-        if (car.viewed) updateHeading(record, car);
+        if (car.viewed) updateMapView(record, car, speed);
         map.cars[map.count++] = car;
     }
     if (!map.count || !map.cars[0].viewed) map.viewedRecord = 0;
@@ -700,13 +707,14 @@ void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, in
         lastZoom = g_mapZoom;
         lastOrientation = g_mapOrientation;
         logf("track map: drawing %d px at %d,%d on %dx%d, orientation=%d zoom=%d",
-             side, x, y, width, height, lastOrientation, lastZoom);
+             side, x, y, width, height, lastOrientation, lastZoom == kMapAdaptiveZoom ? -1 : lastZoom);
     }
     bool heading = g_mapOrientation && map.viewedRecord;
-    bool local = g_mapZoom && map.count && map.cars[0].viewed;
+    float span = g_mapZoom == kMapAdaptiveZoom ? map.adaptiveSpan : float(g_mapZoom);
+    bool local = span > 0 && map.count && map.cars[0].viewed;
     Point centre = local ? map.cars[0].position : map.centre;
     Point up = heading ? map.up : Point{0, 1};
-    float scale = local ? float(side) / g_mapZoom :
+    float scale = local ? float(side) / span :
                           side * 0.87f / (heading ? map.diameter : map.extent);
     float anchorY = y + side * (local && heading ? 0.75f : 0.5f);
     // The square viewport clips both the road and partially visible markers.
