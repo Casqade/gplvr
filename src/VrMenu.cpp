@@ -1117,7 +1117,7 @@ struct State {
     float widgetReach = 0;
     int grabbedWidget = -1;
     int pendingWidget = -1;
-    float grabRadius = 0;
+    float grabRadius = 0;  // Zero while a widget grab waits for the Back tap window to end.
 
     // Sliders and choices are dragged: the press latches the row and the hold keeps
     // applying, so a value follows the pointer instead of stepping once per press.
@@ -3936,7 +3936,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
         case Mode::HudTweak:
             if (g_options.vrHudPlacementMode) {
                 add("Tap %s: select pointed widget", trigger);
-                add("Hold %s: drag selected widget", grip);
+                add("Hold %s %.2fs, then drag", grip, kGripTapSeconds);
                 add("%s: move widget around you", stick);
                 add("%s + %s: change distance", grip, stick);
                 add("%s + %s: resize widget", trigger, stick);
@@ -4630,13 +4630,21 @@ void pollWidgetPointer(const VrHandInput& hand) {
 
     // Follow the ray on a sphere through the grab point. Angular offsets let
     // the hand start away from the centre and travel beyond the original quad.
-    bool start = hand.squeezeHeld.pressed && hand.stickY == 0 && !hand.primary.down;
+    if (hand.squeezeHeld.pressed && hand.stickY == 0 && !hand.primary.down && !hand.stick.pressed) {
+        s.grabbedWidget = selected;
+        s.grabRadius = 0;
+    }
+    if (s.grabbedWidget < 0) return;
+    bool start = s.grabRadius == 0;
     if (start) {
+        // Anchor at the end of the tap window so motion during the squeeze is discarded.
+        double since = s.gripSince[s.hand];
+        if (since <= 0 || menuNow() - since <= kGripTapSeconds) return;
         Vec3 anchor = s.hoveredElement == selected
                           ? add(origin, scale(direction, s.widgetReach)) : centre;
         s.grabRadius = std::sqrt(dot(anchor, anchor));
         s.grabbedWidget = -1;
-    } else if (s.grabbedWidget < 0) return;
+    }
     float b = dot(origin, direction);
     float disc = b * b + s.grabRadius * s.grabRadius - dot(origin, origin);
     if (disc <= 0) return;
