@@ -1116,6 +1116,7 @@ struct State {
     int hoveredElement = -1;
     float widgetReach = 0;
     int grabbedWidget = -1;
+    int pendingWidget = -1;
     float grabRadius = 0;
 
     // Sliders and choices are dragged: the press latches the row and the hold keeps
@@ -2706,14 +2707,28 @@ void applyBindings(Mode mode, const VrHandInput& hand, float seconds) {
         if (binding.inputButton != TweakInputButton::None) {
             const int slot = static_cast<int>(binding.inputButton);
             if (buttonTaken[slot]) continue;
-            if (!buttonPressed(hand, binding.inputButton)) continue;
+            bool widgetTap = mode == Mode::HudTweak && g_options.vrHudPlacementMode &&
+                             binding.action == TweakAction::Select &&
+                             binding.inputButton == TweakInputButton::Trigger;
+            int pointed = g_state.hoveredElement;
+            if (widgetTap) {
+                // Remember the press target until we know whether the trigger was a modifier.
+                int& pending = g_state.pendingWidget;
+                if (hand.triggerHeld.pressed) pending = pointed;
+                if (!hand.present || hand.primary.pressed || hand.stickY != 0 ||
+                    hand.squeezeHeld.down || hand.secondary.pressed || hand.stick.pressed)
+                    pending = -1;
+                pointed = pending;
+                if (!hand.triggerHeld.down) pending = -1;
+                if (!hand.triggerHeld.released) continue;
+            } else if (!buttonPressed(hand, binding.inputButton)) continue;
             buttonTaken[slot] = true;
             // A Select row says "this button selects"; WHAT it selects is whatever the
             // pointer is over, which is the walker's to know and not the table's. Nothing
             // under the pointer means nothing to select, and the row does not fire.
             if (binding.action == TweakAction::Select) {
-                if (g_state.hoveredElement < 0) continue;
-                command.index = g_state.hoveredElement;
+                if (pointed < 0) continue;
+                command.index = pointed;
             }
             command.value = binding.scale;
             // The same rule the axis rows below follow: the grip is claimed by a command
@@ -2800,7 +2815,7 @@ void tweakSummary(Mode mode, char* out, size_t size) {
                 _snprintf_s(out, size, _TRUNCATE, "%s%s  %+.0f/%+.0f deg  %+.2fm  %.2fx  %s",
                             pribludaElementName(element), show ? suffix : " (off)",
                             p.yaw, p.pitch, p.depth, p.scale,
-                            p.space == 1 ? "seat" : p.space == 2 ? "head" : "inherit");
+                            p.space == 1 ? "fixed" : p.space == 2 ? "head-locked" : "pribluda");
                 break;
             }
             _snprintf_s(out, size, _TRUNCATE, "Pribluda layout: %s%s",
@@ -2876,6 +2891,7 @@ void enterMode(Mode mode, int hand) {
     g_state.draggingSlider = false;
     g_state.grabbed = false;
     g_state.grabbedWidget = -1;
+    g_state.pendingWidget = -1;
     g_state.hoveredElement = -1;
     g_state.widgetReach = 0;
     g_state.grabDragging = false;
@@ -3919,12 +3935,12 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             break;
         case Mode::HudTweak:
             if (g_options.vrHudPlacementMode) {
-                add("%s: select pointed widget", trigger);
+                add("Tap %s: select pointed widget", trigger);
                 add("Hold %s: drag selected widget", grip);
                 add("%s: move widget around you", stick);
                 add("%s + %s: change distance", grip, stick);
                 add("%s + %s: resize widget", trigger, stick);
-                add("%s + %s: inherit / seat / head", grip, controlName(kInputPrimary));
+                add("%s + %s: take origin from pribluda / fixed / head-locked hud", trigger, controlName(kInputPrimary));
                 add("%s: next widget", controlName(kInputPrimary));
                 add("%s: cycle visibility", controlName(kInputSecondary));
                 add("%s click: reset widget placement", stick);
