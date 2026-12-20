@@ -482,7 +482,7 @@ bool frontWheelPageOpen();
 // In page order: the buttons above the strip, the tabs, then each tab's rows, top to bottom.
 MenuRow g_rows[] = {
     {"Save settings", kRowAction, kCommandSaveSettings, nullptr, nullptr, nullptr, 0, 0, 0,
-     "Save changes to gplvr.ini\n"
+     "Save settings to gplvr.ini and map view to gplvr_pribluda.ini\n"
      "Pribluda state, mirror and camera presets are saved upon exiting their setup modes",
      kTabNone},
     {"Reset", kRowAction, kCommandResetSettings, nullptr, nullptr, nullptr, 0, 0, 0,
@@ -541,6 +541,12 @@ MenuRow g_rows[] = {
     {"Pribluda position", kRowAction, kCommandPanelTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Enter Pribluda HUD position editing mode", kTabCockpit, pribludaSetupOffered,
      inSession},
+    {"Map orientation", kRowNamedInt, kCommandNone, nullptr, &g_mapOrientation, nullptr,
+     0, 1, 1, "Heading-up rotates the track with the viewed car.\nLocal view shows 75% ahead and 25% behind.",
+     kTabCockpit, pribludaSetupOffered},
+    {"Map zoom", kRowNamedInt, kCommandNone, nullptr, &g_mapZoom, nullptr,
+     0, kMapMaxZoomMetres, 100, "Vertical distance in 100 m steps.\nMove left to zero for the full circuit.",
+     kTabCockpit, pribludaSetupOffered},
     {"Pribluda bg opacity", kRowSliderFloat, kCommandNone, nullptr, nullptr,
      &g_options.vrHudBackdropOpacity, 0.0f, 1.0f, 0.05f, "Pribluda text background opacity",
      kTabCockpit, pribludaRowOffered},
@@ -1714,6 +1720,13 @@ int rowAt(float u, float v) {
 // carried in the row, because a per-row array of strings would be a second table to keep in
 // step with the first.
 const char* namedValue(const MenuRow& row) {
+    if (row.intValue == &g_mapOrientation) return g_mapOrientation ? "Heading-up" : "North-up";
+    if (row.intValue == &g_mapZoom) {
+        if (!g_mapZoom) return "Full";
+        static char metres[24];
+        _snprintf_s(metres, sizeof(metres), _TRUNCATE, "%d m", g_mapZoom);
+        return metres;
+    }
     if (row.intValue == &g_options.vrMonitorEye) {
         switch (*row.intValue) {
             case kMonitorOff: return "Off";
@@ -1971,7 +1984,8 @@ void resetRow(int row) {
         return;
     } else if (item.intValue) {
         int value = 0;
-        if (defaultOf(item.intValue, value)) setRowInt(item, value);
+        if (item.intValue == &g_mapOrientation) setRowInt(item, 1);
+        else if (item.intValue == &g_mapZoom || defaultOf(item.intValue, value)) setRowInt(item, value);
     } else if (item.floatValue) {
         float value = 0.0f;
         if (defaultOf(item.floatValue, value) && value != *item.floatValue) {
@@ -2267,7 +2281,11 @@ bool saveSettings() {
         return false;
     }
     logf("vr menu: saved debugKeys=%d%s", g_options.debugKeys ? 1 : 0, keys);
-    notice("Saved to gplvr.ini");
+    if (!pribludaSaveMapView()) {
+        notice("Saved gplvr.ini but could not save the map view");
+        return false;
+    }
+    notice("Settings saved");
     logf("vr menu: saved to %s -- vrHudMode=%d mirrorUpdateInterval=%d "
          "mirrorMode=%d vrVirtualMirror=%d mirrorPlayerCar=%d mirrorDrawDistance=%.3f "
          "mirrorDetailDistance=%.3f frameRate=%d vrRendererType=%d pribludaUpdateInterval=%d "

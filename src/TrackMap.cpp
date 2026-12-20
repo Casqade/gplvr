@@ -3,9 +3,11 @@
 #include "DataRebase.h"
 #include "GlInterop.h"
 #include "Log.h"
+#include "Pribluda.h"
 #include "SegmentSearch.h"
 #include "Stereo.h"
 
+#include <chrono>
 #include <cmath>
 #include <cstring>
 
@@ -22,6 +24,10 @@ struct Map {
     int points = 0;
     Point centre = {};
     float extent = 0;
+    float diameter = 0;
+    uintptr_t viewedRecord = 0;
+    Point up = {0, 1};
+    std::chrono::steady_clock::time_point headingTime{};
     Car cars[20];
     int count = 0;
     bool ready = false;
@@ -89,6 +95,13 @@ bool build(const float* rows, int count) {
     map.centre = {(high.x + low.x) / 2, (high.y + low.y) / 2};
     map.extent = std::fmax(high.x - low.x, high.y - low.y);
     if (map.extent < 1) return reject("empty circuit", count, map.points);
+    map.viewedRecord = 0;
+    float radiusSquared = 0;
+    for (int i = 0; i < map.points; ++i) {
+        float dx = map.path[i].x - map.centre.x, dy = map.path[i].y - map.centre.y;
+        radiusSquared = std::fmax(radiusSquared, dx * dx + dy * dy);
+    }
+    map.diameter = 2 * std::sqrt(radiusSquared);
     map.rows = rows;
     map.segments = count;
     map.lastStart = rows[(count - 1) * kSegmentRowWords + 1];
@@ -97,6 +110,31 @@ bool build(const float* rows, int count) {
         logf("track map: %d segments, %d points, %.1f x %.1f m", count, map.points,
              high.x - low.x, high.y - low.y);
     return true;
+}
+
+void updateHeading(uintptr_t record, Car car) {
+    Point f = car.forward;
+    float length = std::sqrt(f.x * f.x + f.y * f.y);
+    if (!(length > 0.05f && length < 1.1f)) {
+        if (map.viewedRecord != record) map.viewedRecord = 0;
+        return;
+    }
+    f = {f.x / length, f.y / length};
+    auto now = std::chrono::steady_clock::now();
+    float dt = std::chrono::duration<float>(now - map.headingTime).count();
+    float dx = car.position.x - map.cars[0].position.x;
+    float dy = car.position.y - map.cars[0].position.y;
+    if (record == map.viewedRecord && dt < 0.25f && dx * dx + dy * dy < 2500 &&
+        f.x * map.up.x + f.y * map.up.y > 0.5f) {
+        float keep = std::exp(-dt / 0.065f);
+        f.x += keep * (map.up.x - f.x);
+        f.y += keep * (map.up.y - f.y);
+        length = std::sqrt(f.x * f.x + f.y * f.y);
+        f = {f.x / length, f.y / length};
+    }
+    map.up = f;
+    map.headingTime = now;
+    map.viewedRecord = record;
 }
 
 void disc(const GlFunctions& gl, Point p, float radius) {
@@ -156,8 +194,11 @@ void trackMapSample(const SceneParams* scene) {
         if (!(std::fabs(p.x - map.centre.x) < map.extent &&
               std::fabs(p.y - map.centre.y) < map.extent)) continue;
         seen[offset / 1544] = true;
-        map.cars[map.count++] = {p, {read<float>(record + 56), read<float>(record + 68)}, i < 0};
+        Car car = {p, {read<float>(record + 56), read<float>(record + 68)}, i < 0};
+        if (car.viewed) updateHeading(record, car);
+        map.cars[map.count++] = car;
     }
+    if (!map.count || !map.cars[0].viewed) map.viewedRecord = 0;
     map.ready = true;
     if (map.lastCount != map.count && map.reports < 40) {
         ++map.reports;
@@ -178,17 +219,35 @@ void trackMapEndFrame() {
 void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, int side) {
     if (!map.ready || side < 16) return;
     static int lastSide = 0;
+    static int lastZoom = -1, lastOrientation = -1;
     static int reports = 0;
-    if (side != lastSide && reports < 12) {
+    if ((side != lastSide || lastZoom != g_mapZoom || lastOrientation != g_mapOrientation) &&
+        reports < 40) {
         ++reports;
         lastSide = side;
-        logf("track map: drawing %d px at %d,%d on %dx%d", side, x, y, width, height);
+        lastZoom = g_mapZoom;
+        lastOrientation = g_mapOrientation;
+        logf("track map: drawing %d px at %d,%d on %dx%d, orientation=%d zoom=%d",
+             side, x, y, width, height, lastOrientation, lastZoom);
     }
-    float scale = side * 0.87f / map.extent;
+    bool heading = g_mapOrientation && map.viewedRecord;
+    bool local = g_mapZoom && map.count && map.cars[0].viewed;
+    Point centre = local ? map.cars[0].position : map.centre;
+    Point up = heading ? map.up : Point{0, 1};
+    float scale = local ? float(side) / g_mapZoom :
+                          side * 0.87f / (heading ? map.diameter : map.extent);
+    float anchorY = y + side * (local && heading ? 0.75f : 0.5f);
+    // The square viewport clips both the road and partially visible markers.
+    gl.viewport(x, height - y - side, side, side);
+    gl.matrixMode(GL_PROJECTION);
+    gl.loadIdentity();
+    gl.ortho(x, x + side, y + side, y, -1, 1);
+    gl.matrixMode(GL_MODELVIEW);
     float unit = std::fmax(1.0f, side / 180.0f);
     auto pixel = [&](Point p) {
-        return Point{x + side * 0.5f + (p.x - map.centre.x) * scale,
-                     y + side * 0.5f - (p.y - map.centre.y) * scale};
+        float dx = p.x - centre.x, dy = p.y - centre.y;
+        return Point{x + side * 0.5f + (dx * up.y - dy * up.x) * scale,
+                     anchorY - (dx * up.x + dy * up.y) * scale};
     };
     for (int pass = 0; pass < 2; ++pass) {
         float shade = pass ? 0.95f : 0.06f;
@@ -226,6 +285,7 @@ void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, in
         gl.color4f(0.15f, 1, 0.45f, 1);
         disc(gl, p, 4.6f * unit);
         float dx = car.forward.x * unit, dy = -car.forward.y * unit;
+        if (heading) { dx = 0; dy = -unit; }
         if (!(dx * dx + dy * dy <= 1.01f * unit * unit)) continue;
         gl.begin(GL_TRIANGLES);
         gl.vertex2f(p.x + 10 * dx, p.y + 10 * dy);
@@ -233,5 +293,10 @@ void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, in
         gl.vertex2f(p.x + 4 * dy, p.y - 4 * dx);
         gl.end();
     }
+    gl.matrixMode(GL_PROJECTION);
+    gl.loadIdentity();
+    gl.ortho(0, width, height, 0, -1, 1);
+    gl.matrixMode(GL_MODELVIEW);
+    gl.viewport(0, 0, width, height);
 }
 }  // namespace gplvr

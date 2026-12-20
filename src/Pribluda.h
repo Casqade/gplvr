@@ -52,6 +52,10 @@ bool pribludaSetWidgetPose(int element, WidgetPose pose);
 // Saved damage display for both render paths, independent of pribluda.dll.
 int pribludaReadDamageShow();
 bool pribludaMapEnabled();
+extern int g_mapOrientation;
+extern int g_mapZoom;
+constexpr int kMapMaxZoomMetres = 5000;
+bool pribludaSaveMapView();
 void pribludaMapBox(int width, int height, int& x, int& y, int& side);
 
 // IS PRIBLUDA THERE AT ALL. Three answers and not two, because pribluda.dll is loaded by
