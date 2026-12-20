@@ -441,6 +441,7 @@ struct State {
     bool     installed = false;
     unsigned refused = 0;  // actions (and kNeedState) a failed check took out
     LONGLONG frequency = 0;
+    LONGLONG triggerSince[kHands] = {};
 
     uintptr_t foregroundState = 0;
     uintptr_t screen = 0;
@@ -1166,9 +1167,16 @@ void replayQuickMenuPoll() {
     } else {
         for (int i = 0; i < kHands; ++i) {
             const VrHandInput& hand = vrInputHand(i);
-            if (!hand.present || !hand.triggerHeld.pressed) continue;
+            LONGLONG& since = s.triggerSince[i];
+            if (!hand.present || !hand.triggerHeld.down) {
+                since = 0;
+                continue;
+            }
+            if (hand.triggerHeld.pressed) since = now;
+            if (!since) continue;
             Gate gate = gateFor(snap, i);
             if (gate == kGateOpen && vrMenuReplayPanelHit(i)) {
+                since = 0;
                 // GPL's panel has this press: the pointer clicks the widget under the ray.
                 ++s.counts.panelPresses;
                 s.used = true;
@@ -1176,9 +1184,12 @@ void replayQuickMenuPoll() {
             }
             if (gate == kGateOpen && vrMenuReplayClickHeld()) gate = kGateClickHeld;
             if (gate == kGateOpen) {
+                if (secondsSince(since, now) < g_options.vrQuickMenuHold) continue;
+                for (LONGLONG& pending : s.triggerSince) pending = 0;
                 openRadial(i, snap, now);
                 break;
             }
+            since = 0;
             // Only where somebody might have expected it: on the replay screen. Elsewhere the
             // trigger belongs to the front end, the car's quick menu or the VR menu.
             if (gate == kGateFrontEnd || gate == kGateNotReplay || gate == kGateNoInput ||

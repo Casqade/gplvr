@@ -168,6 +168,9 @@ struct Options {
     // the same), the button form `046D:C24F 0 B6 G27 Racing Wheel`, or `none` (or 0) for unbound.
     // A missing line keeps the default here. The VR menu's Controls tab binds them.
     int vrMenuKey = 'M';
+    float vrMenuHold = 0.25f;
+    float vrQuickMenuHold = 0.20f;
+    float vrWidgetDragHold = 0.35f;
 
     // EVERY HOTKEY BELOW (every option ending in Key) except vrRecentreKey, pauseKey and the camera
     // keys is a debug control: the VR menu has what each one toggles. Each poll and swallow reads

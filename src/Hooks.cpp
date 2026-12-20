@@ -899,7 +899,7 @@ void pollToggle() {
     // After the keyboard modes, so a mode entered by key this frame already holds its
     // target and the menu's own entry refuses rather than taking it away.
     vrMenuPoll();
-    // After the VR menu, so a grip tap that opened it this poll is already seen and the radial
+    // After the VR menu, so a grip that opened it this poll is already seen and the radial
     // stays shut; and on this, GPL's fg thread, which is where its in-car posts belong.
     quickMenuPoll();
     // The replay's stick and radial: after the VR menu for the same reason, and after the
@@ -2924,6 +2924,16 @@ void loadOptions(const char* fileName) {
          g_options.debugKeys ? "the hotkeys of gplvr.ini are polled"
                              : "only the General keys (recentre, pause, camera) are polled; the VR "
                                "menu has every setting the others toggle");
+    auto readHold = [&](const char* key, const char* fallback) {
+        GetPrivateProfileStringA("gplvr", key, fallback, text, sizeof(text), path);
+        float value = static_cast<float>(atof(text));
+        return value >= 0 && value <= 1 ? value : static_cast<float>(atof(fallback));
+    };
+    g_options.vrMenuHold = readHold("vrMenuHold", "0.25");
+    g_options.vrQuickMenuHold = readHold("vrQuickMenuHold", "0.20");
+    g_options.vrWidgetDragHold = readHold("vrWidgetDragHold", "0.35");
+    logf("vr input: hold seconds menu %.2f, quick actions %.2f, widget drag %.2f",
+         g_options.vrMenuHold, g_options.vrQuickMenuHold, g_options.vrWidgetDragHold);
     vrMenuKeysLoadOptions(path);
 
     logf("build: GPLVR_MIRROR_SKIP_OUT_OF_VIEW=%d (%s) GPLVR_MIRROR_COPY_REBIND=%d",

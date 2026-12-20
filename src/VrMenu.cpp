@@ -244,7 +244,7 @@ constexpr float  kPointerSpeedToCutoff = 12.0f;   // Hz per fraction-per-second 
 constexpr float  kPointerSpeedCutoffHz = 1.0f;    // the low-pass on the speed itself
 constexpr double kPointerSnapSeconds = 0.10;      // a longer gap snaps rather than slides
 
-// How far the pointer has to travel from where the grip closed before a HUD element is
+// How far the pointer has to travel from the delayed anchor before a HUD element is
 // being DRAGGED rather than held still. Below this the grip is doing nothing, which is
 // what lets its release still count as a tap -- see gripTapped and claimGrip.
 constexpr float kGrabSlop = 0.010f;  // fractions of the panel
@@ -374,7 +374,7 @@ constexpr int kTabNone = -1;
 constexpr int kTabDamageButtons = -2;
 
 // Input' subtabs: the bindings every player has, and the debug hotkeys with their switch.
-enum ControlsSubtab { kSubtabGeneral = 0, kSubtabDebug };
+enum ControlsSubtab { kSubtabGeneral = 0, kSubtabDebug, kSubtabTiming };
 
 // The Car damage page's: the car as a whole, then each wheel in DamageOverlay.h's order. A row
 // every wheel has is on kSubtabEachWheel, once.
@@ -626,6 +626,17 @@ MenuRow g_rows[] = {
      nullptr, nullptr, kSubtabGeneral},
     {"Debug", kRowSubtab, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0, "", kTabControls,
      nullptr, nullptr, kSubtabDebug},
+    {"Timing", kRowSubtab, kCommandNone, nullptr, nullptr, nullptr, 0, 0, 0, "", kTabControls,
+     nullptr, nullptr, kSubtabTiming},
+    {"VR menu grip (s)", kRowSliderFloat, kCommandNone, nullptr, nullptr, &g_options.vrMenuHold,
+     0, 1, 0.05f, "Hold grip this long to open VR menu.", kTabControls,
+     nullptr, nullptr, kSubtabTiming},
+    {"Quick actions trigger (s)", kRowSliderFloat, kCommandNone, nullptr, nullptr,
+     &g_options.vrQuickMenuHold, 0, 1, 0.05f, "Hold trigger this long to open quick actions menu.",
+     kTabControls, nullptr, nullptr, kSubtabTiming},
+    {"Widget drag grip (s)", kRowSliderFloat, kCommandNone, nullptr, nullptr,
+     &g_options.vrWidgetDragHold, 0, 1, 0.05f, "Hold grip this long to drag a widget in Pribluda layout editing mode.",
+     kTabControls, nullptr, nullptr, kSubtabTiming},
     {"VR menu", kRowKey, kCommandNone, nullptr, &g_options.vrMenuKey, nullptr, 0, 0, 0,
      "Shortcut for opening VR menu: Ctrl+key/button", kTabControls},
     {"Recenter view", kRowKey, kCommandNone, nullptr, &g_options.vrRecentreKey, nullptr, 0, 0, 0,
@@ -1126,13 +1137,11 @@ struct State {
 
     // Picking a HUD element up. An element's position is its TOP-LEFT corner, so a drag
     // that simply wrote the pointer there would snap the corner to the ray the moment the
-    // grip closed. The offset between the two is captured on that edge and held for the
+    // grip closed. The offset between the two is captured after the delay and held for the
     // drag, which is what makes the element stay under the point it was grabbed by.
     //
-    // `grabDragging` is the second half of that: where the pointer was when the grip
-    // closed, and whether it has since travelled kGrabSlop away from there. Until it has,
-    // the grip is held but nothing is being moved, and a grip that moves nothing is still
-    // a tap.
+    // Measure drag travel from the pointer position after the hold delay.
+    int pendingPanelGrab = -1;
     bool  grabbed = false;
     bool  grabDragging = false;
     float grabOffsetU = 0.0f;
@@ -1146,6 +1155,7 @@ struct State {
     // When the grip went down on each hand, and whether that press has already been spent on
     // something else (a drag), so the release can tell a tap from a hold.
     double gripSince[kHands] = {};
+    double openingSince[kHands] = {};
     bool   gripConsumed[kHands] = {};
 
     // True while the stick is held sideways far enough to be adjusting a row. It latches
@@ -2228,6 +2238,9 @@ bool saveSettings() {
     writeFloat("vrGplMenuDistance", g_options.vrGplMenuDistance);
     writeFloat("vrReplayPanelDistance", g_options.vrReplayPanelDistance);
     writeFloat("vrCursorScale", g_options.vrCursorScale);
+    writeFloat("vrMenuHold", g_options.vrMenuHold);
+    writeFloat("vrQuickMenuHold", g_options.vrQuickMenuHold);
+    writeFloat("vrWidgetDragHold", g_options.vrWidgetDragHold);
     writeFloat("vrHudBackdropOpacity", g_options.vrHudBackdropOpacity);
     writeInt("vrGplTextScale", g_options.vrGplTextScale);
     writeFloat("vrGplTextSpread", g_options.vrGplTextSpread);
@@ -2754,9 +2767,7 @@ void applyBindings(Mode mode, const VrHandInput& hand, float seconds) {
         //
         // No grab, no drag. Without this, closing the grip over an element that has no
         // position would put the next one's corner wherever the ray happened to be. And
-        // no travel, no drag either: until the pointer has moved kGrabSlop from where the
-        // grip closed the hand is holding a button still, not dragging anything, so
-        // nothing is written and the grip stays a tap.
+        // the pointer must travel kGrabSlop from the delayed anchor before moving it.
         if (target == TweakTarget::HudElement && binding.mode == TweakMode::Absolute &&
             (binding.inputAxis == TweakInputAxis::PointerU ||
              binding.inputAxis == TweakInputAxis::PointerV)) {
@@ -2870,6 +2881,10 @@ void enterMode(Mode mode, int hand) {
     // goes on reaching the menu alongside the keys.
     bool keyboardOnly = g_state.keyboardOpened && !vrInputHand(hand).present;
     if (!keyboardOnly && !vrInputClaim(hand, "the VR menu")) return;
+    if (g_state.mode == Mode::Closed) {
+        for (double& since : g_state.openingSince) since = 0;
+        for (double& since : g_state.gripSince) since = 0;
+    }
 
     g_state.mode = mode;
     g_state.hand = hand;
@@ -2890,6 +2905,7 @@ void enterMode(Mode mode, int hand) {
     g_state.pressed = -1;
     g_state.draggingSlider = false;
     g_state.grabbed = false;
+    g_state.pendingPanelGrab = -1;
     g_state.grabbedWidget = -1;
     g_state.pendingWidget = -1;
     g_state.hoveredElement = -1;
@@ -2992,9 +3008,7 @@ void enterMode(Mode mode, int hand) {
 // ONE BUTTON, AND IT IS THE GRIP. Opening with two face buttons together was not something
 // anybody would guess, and a `menu` click does not exist on every controller.
 //
-// A TAP opens the menu and steps back out of it; a HOLD is left alone, because the HUD drag is
-// "hold the grip and move the pointer" and the two have to share the control. The tap is
-// decided on RELEASE: down, then up again inside kGripTapSeconds, having done nothing else.
+// Back is decided on release. A zero opening delay uses the same tap gesture.
 constexpr double kGripTapSeconds = 0.35;
 
 // True on the release that ends a short press. `since` is the hand's own press time.
@@ -3032,13 +3046,18 @@ void openFromKeyboard() {
 int openingHand() {
     for (int hand = 0; hand < kHands; ++hand) {
         const VrHandInput& input = vrInputHand(hand);
+        double& since = g_state.openingSince[hand];
         if (!input.present) {
-            g_state.gripSince[hand] = 0.0;
-            g_state.gripConsumed[hand] = false;
+            since = 0;
             continue;
         }
-        if (gripTapped(input, g_state.gripSince[hand], g_state.gripConsumed[hand]))
-            return hand;
+        if (g_options.vrMenuHold == 0) {
+            if (gripTapped(input, since, g_state.gripConsumed[hand])) return hand;
+            continue;
+        }
+        if (input.squeezeHeld.pressed) since = menuNow();
+        if (!input.squeezeHeld.down) since = 0;
+        if (since > 0 && menuNow() - since >= g_options.vrMenuHold) return hand;
     }
     return -1;
 }
@@ -3936,7 +3955,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
         case Mode::HudTweak:
             if (g_options.vrHudPlacementMode) {
                 add("Tap %s: select pointed widget", trigger);
-                add("Hold %s %.2fs, then drag", grip, kGripTapSeconds);
+                add("Hold %s %.2fs, then drag", grip, g_options.vrWidgetDragHold);
                 add("%s: move widget around you", stick);
                 add("%s + %s: change distance", grip, stick);
                 add("%s + %s: resize widget", trigger, stick);
@@ -3948,7 +3967,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             }
             add("%s: select the widget under your cursor", trigger);
             add("%s + %s: resize instrument, damage or map", trigger, stick);
-            add("%s (Held): move the selected widget", grip);
+            add("Hold %s %.2fs, then drag", grip, g_options.vrWidgetDragHold);
             add("%s: move the selected widget", stick);
             add("%s click: reset selected widget state", stick);
             add("%s: cycle between widgets", controlName(kInputPrimary));
@@ -3956,7 +3975,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
                 add("%s: cycle damage display (off / driving / full)", controlName(kInputSecondary));
             else
                 add("%s: hide/show the selected widget", controlName(kInputSecondary));
-            add("%s: go back to VR menu (aim your controller outside the panel first)", grip);
+            add("Tap %s: go back to VR menu", grip);
             break;
         case Mode::MirrorTweak: {
             int  selected = mirrorConfigSelected();
@@ -4568,6 +4587,11 @@ void buildCanvasSignature(char* out, size_t size, int width, int height) {
 
 // Widget corners are in either seat or head coordinates. Both rays use metres,
 // so hits in the two spaces can be compared directly.
+bool widgetHoldReady() {
+    double since = g_state.gripSince[g_state.hand];
+    return since > 0 && menuNow() - since >= g_options.vrWidgetDragHold;
+}
+
 void pollWidgetPointer(const VrHandInput& hand) {
     auto& s = g_state;
     s.hoveredElement = -1;
@@ -4637,9 +4661,8 @@ void pollWidgetPointer(const VrHandInput& hand) {
     if (s.grabbedWidget < 0) return;
     bool start = s.grabRadius == 0;
     if (start) {
-        // Anchor at the end of the tap window so motion during the squeeze is discarded.
-        double since = s.gripSince[s.hand];
-        if (since <= 0 || menuNow() - since <= kGripTapSeconds) return;
+        // Discard movement during the initial squeeze.
+        if (!widgetHoldReady()) return;
         Vec3 anchor = s.hoveredElement == selected
                           ? add(origin, scale(direction, s.widgetReach)) : centre;
         s.grabRadius = std::sqrt(dot(anchor, anchor));
@@ -4750,7 +4773,7 @@ void vrMenuPoll() {
             openFromKeyboard();
             return;
         }
-        // The grip tap is asked about BEFORE the pointer is driven, so the poll that opens
+        // Check the grip before driving the pointer, so the poll that opens
         // the menu does not also push the front end's cursor and send it a click on the
         // way past.
         const int hand = openingHand();
@@ -4966,13 +4989,17 @@ void vrMenuPoll() {
     }
 
     if (state.mode == Mode::HudTweak) {
-        // The grab, and the only place the drag's frame of reference is decided. The grip
-        // closing over the panel captures where the pointer sits inside the selected
-        // element; opening it lets go.
-        if (hand.squeezeHeld.pressed && state.pointerOn) {
+        // Only a press on the panel can start a grab. Ignore motion during the squeeze.
+        int selected = pribludaElementSelected();
+        if (hand.squeezeHeld.pressed)
+            state.pendingPanelGrab = state.pointerOn ? selected : -1;
+        if (!hand.squeezeHeld.down || state.pendingPanelGrab != selected)
+            state.pendingPanelGrab = -1;
+        if (state.pendingPanelGrab >= 0 && state.pointerOn && widgetHoldReady()) {
+            state.pendingPanelGrab = -1;
             float x = 0.0f;
             float y = 0.0f;
-            if (pribludaElementPosition(pribludaElementSelected(), x, y)) {
+            if (pribludaElementPosition(selected, x, y)) {
                 state.grabbed = true;
                 state.grabDragging = false;
                 state.grabOffsetU = state.pointerU - x;
@@ -4981,13 +5008,6 @@ void vrMenuPoll() {
                 state.grabStartV = state.pointerV;
             }
         }
-        // A GRIP THAT HAS NOT MOVED THE POINTER IS NOT A DRAG, and this is what tells the
-        // two apart. The grip is a modifier AND the "back" tap, so the moment the drag
-        // starts writing positions the tap is gone -- and it used to start on the poll
-        // after the press, because a hand holding a laser pointer still drifts a few
-        // tenths of a millimetre and the drag wrote every one of them. A tap over the
-        // panel could therefore never go back. Nothing is written until the pointer has
-        // travelled kGrabSlop from where the grip closed.
         if (state.grabbed && !state.grabDragging && state.pointerOn) {
             float du = state.pointerU - state.grabStartU;
             float dv = state.pointerV - state.grabStartV;
