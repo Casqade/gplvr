@@ -1,5 +1,6 @@
 #include "TrackMap.h"
 
+#include "CodeProbe.h"
 #include "DataRebase.h"
 #include "GlInterop.h"
 #include "Log.h"
@@ -37,6 +38,17 @@ struct Motion {
     float along = 0;
 };
 constexpr int kPosts = 127;
+struct Landmark { Point position, forward; };
+struct PitLane {
+    Landmark path[257];
+    int steps = 0;
+    float start = 0, end = 0, offset = 0;
+};
+struct Progress {
+    int laps = -1;
+    float distance = 0;
+    std::chrono::steady_clock::time_point sampled{}, mismatch{};
+};
 struct Map {
     const float* rows = nullptr;
     int segments = 0;
@@ -52,6 +64,12 @@ struct Map {
     Car cars[20];
     int count = 0;
     float length = 0;
+    float splitLength = 0;
+    Landmark sectors[4];
+    bool sectorsReady = false;
+    PitLane lanes[32];
+    Progress progress[20];
+    int laneCount = 0;
     Hazard hazards[kPosts + 20];
     int hazardsCount = 0;
     bool ready = false;
@@ -96,6 +114,43 @@ void readLaps(uintptr_t timing, int session, Standing (&out)[20]) {
         int laps = read<int>(counters + 16 * i);
         if (laps >= 0 && laps < 128) out[i].laps = laps;
     }
+}
+
+// The render record and timing table are sampled separately. Carry a crossing
+// through a short disagreement in either direction, then trust GPL's score.
+void alignCrossing(int index, Car& car, std::chrono::steady_clock::time_point now) {
+    auto& last = map.progress[index];
+    int& laps = car.standing.laps;
+    float d = car.distance, length = map.length;
+    if (laps < 0 || !(length > 100 && d >= 0 && d <= length)) {
+        last = {};
+        return;
+    }
+    bool adjusting = false;
+    if (last.laps >= 0 && now - last.sampled < std::chrono::milliseconds(500)) {
+        float diff = d - last.distance;
+        int wrap = diff < -length / 2 ? 1 : diff > length / 2 ? -1 : 0;
+        int expected = last.laps + wrap;
+        float window = std::fmin(300.0f, length * 0.2f);
+        if (expected >= 0 && std::abs(expected - laps) == 1 &&
+            std::fabs(diff + wrap * length) < 100 && (d < window || d > length - window)) {
+            if (last.mismatch == std::chrono::steady_clock::time_point{}) {
+                last.mismatch = now;
+                static int reports = 0;
+                if (reports < 48) {
+                    ++reports;
+                    logf("track map: car %d crossing %.1f -> %.1f m, timing %d, continuous %d",
+                         index, last.distance, d, laps, expected);
+                }
+            }
+            adjusting = now - last.mismatch < std::chrono::seconds(2);
+            if (adjusting) laps = expected;
+        }
+    }
+    if (!adjusting) last.mismatch = {};
+    last.sampled = now;
+    last.distance = d;
+    last.laps = laps;
 }
 
 // Round the signed race distance to the nearest lap. Two nearby cars
@@ -156,9 +211,36 @@ void standings(Standing (&out)[20]) {
     std::memcpy(out, rows, sizeof(rows));
 }
 
+// Pribluda's session hook takes its sector distances from gpl_trackLengthGet.
+// Keep the segment-derived length for geometry, lap gaps and pit bounds.
+float sectorLength(float geometry) {
+    static constexpr CodeProbe getter = {
+        0x00464170, "gpl_trackLengthGet", "D9 05 ?? ?? ?? ?? C3", 2, 0x006AFB04, 0
+    };
+    uintptr_t address = 0;
+    char why[256] = {};
+    if (codeProbeRead(getter, address, why, sizeof(why)) && address) {
+        float length = read<float>(address);
+        if (length > 100 && length < 200000 && std::fabs(length - geometry) <= 1.0f) {
+            if (map.builds < 32)
+                logf("track map: GPL length %.3f m (geometry %.3f), Pribluda splits %.3f %.3f %.3f m",
+                     length, geometry, length * 0.25, length * 0.5, length * 0.75);
+            return length;
+        }
+        if (map.builds < 32)
+            logf("track map: GPL length %.3f m disagrees with geometry, using %.3f m for splits",
+                 length, geometry);
+    } else if (map.builds < 32) {
+        logf("track map: %s, using geometry %.3f m for splits", why, geometry);
+    }
+    return geometry;
+}
+
 // gpl_trackSegmentsBuild and gpl_trackToWorld. A straight stores its start and
 // left normal. An arc stores its centre, unit radial vector, radius and signed sweep.
 bool build(const float* rows, int count) {
+    for (auto& p : map.progress) p = {};
+    for (auto& lane : map.lanes) lane.steps = 0;
     map.rows = nullptr;
     map.points = 0;
     Point low = {1e9f, 1e9f}, high = {-1e9f, -1e9f};
@@ -211,6 +293,7 @@ bool build(const float* rows, int count) {
     map.lastStart = rows[(count - 1) * kSegmentRowWords + 1];
     auto last = rows + (count - 1) * kSegmentRowWords;
     map.length = last[3] > 0 ? map.lastStart + last[4] / last[3] : 0;
+    map.splitLength = sectorLength(map.length);
     map.lastCount = -1;
     if (map.builds++ < 32)
         logf("track map: %d segments, %d points, %.1f x %.1f m", count, map.points,
@@ -260,6 +343,61 @@ bool trackPoint(float distance, Point& p, Point& tangent) {
         tangent = r[16] * r[13] < 0 ? Point{y, -x} : Point{-y, x};
     }
     return true;
+}
+
+bool landmark(float distance, Landmark& mark) {
+    if (!trackPoint(distance, mark.position, mark.forward)) return false;
+    float norm = std::sqrt(mark.forward.x * mark.forward.x + mark.forward.y * mark.forward.y);
+    if (!(norm > 0.001f && norm < 200000)) return false;
+    mark.forward.x /= norm;
+    mark.forward.y /= norm;
+    return true;
+}
+
+void sampleLandmarks() {
+    map.laneCount = 0;
+    map.sectorsReady = map.length > 100 && map.length < 200000;
+    for (int i = 0; map.sectorsReady && i < 4; ++i)
+        map.sectorsReady = landmark(map.splitLength * (i * 0.25f), map.sectors[i]);
+    uintptr_t pits = rebase(0x006C6C20);
+    int count = pits && writableSpan(pits, 4) ? read<int>(pits) : -1;
+    if (map.sectorsReady && count > 0 && count <= 32 && writableSpan(pits, 471 * count)) {
+        for (int i = 0; i < count; ++i) {
+            uintptr_t r = pits + 19 + 471 * i;
+            float start = read<float>(r), end = read<float>(r + 4);
+            float right = read<float>(r + 8), left = read<float>(r + 12);
+            if (!(start >= 0 && start < map.length && end >= 0 && end <= map.length &&
+                  start != end && right < left && right > -200 && left < 200)) continue;
+            auto& lane = map.lanes[map.laneCount];
+            if (!lane.steps || start != lane.start || end != lane.end) {
+                float span = end - start;
+                if (span < 0) span += map.length;
+                if (!(span > 0 && span < map.length)) continue;
+                lane.start = start;
+                lane.end = end;
+                lane.steps = static_cast<int>(std::fmin(256.0f, std::ceil(span / 5.0f)));
+                for (int j = 0; j <= lane.steps; ++j) {
+                    float d = j == lane.steps ? end : start + span * j / lane.steps;
+                    if (d >= map.length) d -= map.length;
+                    if (!landmark(d, lane.path[j])) {
+                        lane.steps = 0;
+                        break;
+                    }
+                }
+                if (!lane.steps) continue;
+            }
+            lane.offset = (right + left) * 0.5f;
+            ++map.laneCount;
+        }
+    }
+    static int previous = -1, reports = 0;
+    int state = map.sectorsReady ? map.laneCount : -2;
+    if (previous != state && reports < 32) {
+        previous = state;
+        ++reports;
+        logf("track map: %.1f m, %d quarter-lap markers including finish, %d/%d pit lanes",
+             map.length, map.sectorsReady ? 4 : 0, map.laneCount, count);
+    }
 }
 
 Motion carMotion(const Car& car) {
@@ -493,6 +631,7 @@ void trackMapSample(const SceneParams* scene) {
     if ((map.rows != rows || map.segments != count ||
          map.lastStart != rows[(count - 1) * kSegmentRowWords + 1]) && !build(rows, count))
         return;
+    sampleLandmarks();
     map.sampled = true;
 
     // The viewed car is separate at p[86]. Only accept exact render-record
@@ -500,6 +639,7 @@ void trackMapSample(const SceneParams* scene) {
     bool seen[20] = {};
     Standing ranks[20] = {};
     if (live) standings(ranks);
+    auto now = std::chrono::steady_clock::now();
     map.count = 0;
     for (int i = -1; i < n; ++i) {
         uintptr_t record = read<uintptr_t>(i < 0 ? base + 86 * 4 : list + i * 4);
@@ -515,6 +655,7 @@ void trackMapSample(const SceneParams* scene) {
                    live && speed >= 0 && speed < 0.5f, ranks[offset / 1544],
                    read<float>(record + 12), read<float>(record + 36),
                    live ? read<uintptr_t>(cars + offset + 780) : 0};
+        alignCrossing(offset / 1544, car, now);
         if (car.viewed) updateHeading(record, car);
         map.cars[map.count++] = car;
     }
@@ -601,8 +742,69 @@ void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, in
         }
         gl.end();
     }
-    gl.color4f(0.1f, 0.9f, 1, 1);
-    disc(gl, pixel(map.path[0]), 3 * unit);
+    // Keep the symbols aligned to the road as the heading-up map rotates.
+    auto frame = [&](Landmark mark) {
+        Point p = pixel(mark.position);
+        Point f = {(mark.forward.x * up.y - mark.forward.y * up.x) * unit,
+                   -(mark.forward.x * up.x + mark.forward.y * up.y) * unit};
+        return [p, f](float along, float left) {
+            return Point{p.x + along * f.x + left * f.y, p.y + along * f.y - left * f.x};
+        };
+    };
+    auto vertex = [&](Point p) { gl.vertex2f(p.x, p.y); };
+    gl.begin(GL_QUADS);
+    for (int i = 0; i < map.laneCount; ++i) {
+        auto& lane = map.lanes[i];
+        float sign = lane.offset < 0 ? -1.0f : 1.0f;
+        float offset = sign * std::fmax(6.0f, std::fabs(lane.offset) * scale / unit);
+        for (int pass = 0; pass < 2; ++pass) {
+            float w = pass ? 0.8f : 1.5f;
+            if (pass) gl.color4f(1, 0.8f, 0.3f, 1);
+            else gl.color4f(0.04f, 0.04f, 0.04f, 1);
+            Point a{}, b{};
+            for (int j = -1; j <= lane.steps + 1; ++j) {
+                bool entry = j < 0, exit = j > lane.steps;
+                auto at = frame(lane.path[entry ? 0 : exit ? lane.steps : j]);
+                float shift = entry || exit ? sign * 2 : offset;
+                float along = entry ? -6 : exit ? 6 : 0;
+                Point c = at(along, shift - w), d = at(along, shift + w);
+                if (!entry) {
+                    vertex(a); vertex(c); vertex(d); vertex(b);
+                }
+                a = c;
+                b = d;
+            }
+        }
+    }
+    for (int i = 3; map.sectorsReady && i >= 0; --i) {
+        auto at = frame(map.sectors[i]);
+        auto rect = [&](float a, float b, float c, float d) {
+            vertex(at(a, b)); vertex(at(c, b)); vertex(at(c, d)); vertex(at(a, d));
+        };
+        gl.color4f(0.04f, 0.04f, 0.04f, 1);
+        if (i) {
+            rect(-2, -5, 2, 5);
+            gl.color4f(1, 0.3f, 0.9f, 1);
+            rect(-1, -4, 1, 4);
+        } else {
+            rect(-3, -7, 3, 7);
+            gl.color4f(1, 1, 1, 1);
+            for (int j = 0; j < 6; ++j) {
+                float a = j % 2 ? 0 : -2;
+                rect(a, j * 2 - 6, a + 2, j * 2 - 4);
+            }
+            for (int pass = 0; pass < 2; ++pass) {
+                float w = pass ? 1 : 2;
+                if (pass) gl.color4f(0.15f, 0.9f, 1, 1);
+                else gl.color4f(0.04f, 0.04f, 0.04f, 1);
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    vertex(at(5 - w, sign * (3 + w))); vertex(at(8 - w, 0));
+                    vertex(at(8 + w, 0)); vertex(at(5 + w, sign * (3 + w)));
+                }
+            }
+        }
+    }
+    gl.end();
     for (int i = map.count - 1; i >= 0; --i) {
         Car car = map.cars[i];
         Point p = pixel(car.position);
