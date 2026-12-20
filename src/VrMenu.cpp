@@ -538,10 +538,9 @@ MenuRow g_rows[] = {
               "but text gets blurry at low VR render scale.",
      kTabCockpit, pribludaSetupOffered},
     {"Pribluda layout", kRowAction, kCommandHudTweak, nullptr, nullptr, nullptr, 0, 0, 0,
-     "Enter Pribluda widget layout editing mode", kTabCockpit, pribludaSetupOffered, inSession},
+     "Enter Pribluda widget layout editing mode", kTabCockpit, pribludaSetupOffered, pribludaDrivingState},
     {"Pribluda position", kRowAction, kCommandPanelTweak, nullptr, nullptr, nullptr, 0, 0, 0,
-     "Enter Pribluda HUD position editing mode", kTabCockpit, pribludaSetupOffered,
-     inSession},
+     "Enter Pribluda HUD position editing mode", kTabCockpit, pribludaSetupOffered, pribludaDrivingState},
     {"Map orientation", kRowNamedInt, kCommandNone, nullptr, &g_mapOrientation, nullptr,
      0, 1, 1, "Heading-up rotates the track with the viewed car.\nLocal view shows 75% ahead and 25% behind.",
      kTabCockpit, pribludaSetupOffered},
@@ -2112,8 +2111,8 @@ void runCommand(int command) {
             enterMode(Mode::MirrorTweak, g_state.hand);
             break;
         case kCommandHudTweak:
-            if (windowInFrontEnd()) {
-                notice("Pribluda can only be tweaked in a car");
+            if (!pribludaDrivingState()) {
+                notice("Pribluda can only be edited while driving");
                 break;
             }
             if (pribludaTweakActive()) {
@@ -2124,8 +2123,8 @@ void runCommand(int command) {
             enterMode(Mode::HudTweak, g_state.hand);
             break;
         case kCommandPanelTweak:
-            if (windowInFrontEnd()) {
-                notice("Pribluda can only be tweaked in a car");
+            if (!pribludaDrivingState()) {
+                notice("Pribluda can only be edited while driving");
                 break;
             }
             enterMode(Mode::PanelTweak, g_state.hand);

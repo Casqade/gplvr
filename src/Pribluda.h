@@ -75,6 +75,7 @@ enum PribludaPresence {
 };
 
 PribludaPresence pribludaPresence();
+bool pribludaDrivingState();
 
 // Draw the overlay into the HUD panel texture. Call it from the present hook, where the
 // game's GL context is current. Inert unless vr is on and vrHudMode is not 0, the game is in a

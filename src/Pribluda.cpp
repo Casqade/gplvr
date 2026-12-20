@@ -1593,7 +1593,7 @@ void pribludaDrawHud() {
     // The display lists belong to pribluda's own first frame. Before that there is
     // nothing to call glCallLists on, and asking would draw nothing at best.
     if (*g_prib.fontListsReady <= 0) return;
-    if (!inRace()) return;
+    if (!pribludaDrivingState()) return;
 
     int monitorWidth = *g_prib.screenWidth;
     int monitorHeight = *g_prib.screenHeight;
@@ -2085,5 +2085,6 @@ void pribludaTweakExit(const char* why) {
 bool pribludaMonitorDrawRedirected() { return g_monitorRedirected; }
 
 PribludaPresence pribludaPresence() { return g_presence; }
+bool pribludaDrivingState() { return inRace(); }
 
 }  // namespace gplvr
