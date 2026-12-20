@@ -1931,6 +1931,15 @@ void __cdecl sceneRenderHook(void* params) {
     // to go back before we return, exactly as stereoRender does with what it borrows.
     float savedOrientation[9];
     std::memcpy(savedOrientation, scene->orientation, sizeof(savedOrientation));
+    float savedEye[] = {scene->eyeX, scene->eyeY, scene->eyeZ};
+    float offset[3];
+    bool moved = !g_options.vr && !windowInFrontEnd() &&
+                 flatCameraOffset(savedOrientation, offset);
+    if (moved) {
+        scene->eyeX += offset[0];
+        scene->eyeY += offset[1];
+        scene->eyeZ += offset[2];
+    }
     bool levelled = !g_options.vr && applyFlatHorizonLock(scene->orientation);
     bool overridden = !g_options.vr && vrApplyLookOverride(scene->orientation);
 
@@ -1953,6 +1962,11 @@ void __cdecl sceneRenderHook(void* params) {
     if (g_options.vr) replayPanelNoteScene();
 
     if (fovCorrected) scene->mainFov = savedFov;
+    if (moved) {
+        scene->eyeX = savedEye[0];
+        scene->eyeY = savedEye[1];
+        scene->eyeZ = savedEye[2];
+    }
     if (levelled || overridden)
         std::memcpy(scene->orientation, savedOrientation, sizeof(savedOrientation));
     frameBudgetSceneEnd();

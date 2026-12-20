@@ -1,5 +1,6 @@
 #include "CameraConfig.h"
 
+#include "Hooks.h"
 #include "Log.h"
 #include "MirrorConfig.h"
 #include "Paths.h"
@@ -15,6 +16,10 @@ namespace gplvr {
 namespace {
 
 constexpr const char kFileName[] = "gplvr_camera.ini";
+constexpr const char kFlatFileName[] = "gplvr_camera_flat.ini";
+constexpr const char kFlatHeader[] =
+    "; Flat cockpit positions in metres, one section per car, e.g. [cars67/lotus].\r\n"
+    "; Delete a section to reset that car's forward, up and right offsets.\r\n\r\n";
 constexpr const char kFileHeader[] =
     "; gplvr_camera.ini -- cockpit camera positions, written by gplvr's camera position mode.\r\n"
     "; One section per car: [<car-set folder>/<team folder>], lower case, e.g. [cars67/lotus].\r\n"
@@ -37,8 +42,8 @@ struct Config {
     int      team = -2;
     char     carSet[kCarSetBytes] = {};
     char     key[kKeyBytes] = {};  // empty while no car is identified
-    float    file[kCameraDirections] = {};  // what gplvr_camera.ini holds for the key
-    float    live[kCameraDirections] = {};  // what stereoRender applies, and the mode edits
+    float    file[kCameraDirections] = {};  // saved values for the current mode and car
+    float    live[kCameraDirections] = {};  // offsets applied at render time
     bool     edited = false;
     int      selected = kCameraForward;
     unsigned generation = 0;
@@ -61,7 +66,7 @@ void setDefaults(float value[kCameraDirections]) {
 
 const char* ensurePath() {
     Config& c = g_config;
-    if (!c.path[0]) pathsOwnFile(c.path, sizeof(c.path), kFileName);
+    if (!c.path[0]) pathsOwnFile(c.path, sizeof(c.path), g_options.vr ? kFileName : kFlatFileName);
     return c.path;
 }
 
@@ -71,13 +76,17 @@ void formatOffset(const float value[kCameraDirections], char* out, size_t size) 
                 value[kCameraScale]);
 }
 
-// The one read of gplvr_camera.ini for the current key. A value that is missing is its default.
+int savedDirections() {
+    return g_options.vr ? kCameraDirections : kCameraScale;
+}
+
+// Missing values keep their defaults.
 void loadKey() {
     Config& c = g_config;
     setDefaults(c.file);
     if (c.key[0]) {
         const char* path = ensurePath();
-        for (int direction = 0; direction < kCameraDirections; ++direction) {
+        for (int direction = 0; direction < savedDirections(); ++direction) {
             char fallback[16] = {};
             _snprintf_s(fallback, sizeof(fallback), _TRUNCATE, "%.3f",
                         cameraConfigDefault(direction));
@@ -90,14 +99,15 @@ void loadKey() {
     std::memcpy(c.live, c.file, sizeof(c.live));
 }
 
-// Creates gplvr_camera.ini with its comment header when it is not there.
+// Create the active mode's file with its comment header.
 void ensureFile(const char* path) {
     if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
     HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
                               nullptr);
     if (file == INVALID_HANDLE_VALUE) return;
     DWORD written = 0;
-    WriteFile(file, kFileHeader, static_cast<DWORD>(sizeof(kFileHeader) - 1), &written, nullptr);
+    const char* header = g_options.vr ? kFileHeader : kFlatHeader;
+    WriteFile(file, header, static_cast<DWORD>(std::strlen(header)), &written, nullptr);
     CloseHandle(file);
 }
 
@@ -105,6 +115,7 @@ void ensureFile(const char* path) {
 
 void cameraConfigReset() {
     Config& c = g_config;
+    c.path[0] = '\0';
     c.team = -2;
     c.carSet[0] = '\0';
     c.key[0] = '\0';
@@ -280,7 +291,7 @@ void cameraConfigSave() {
     ensureFile(path);
     int   failed = 0;
     DWORD error = 0;
-    for (int direction = 0; direction < kCameraDirections; ++direction) {
+    for (int direction = 0; direction < savedDirections(); ++direction) {
         char text[32] = {};
         _snprintf_s(text, sizeof(text), _TRUNCATE, "%.3f", c.live[direction]);
         if (!WritePrivateProfileStringA(c.key, kValueName[direction], text, path)) {
@@ -291,7 +302,7 @@ void cameraConfigSave() {
     if (failed) {
         logf("camera config: %d of %d values for [%s] could not be written to %s (error %lu) -- "
              "the position stays until the game exits",
-             failed, static_cast<int>(kCameraDirections), c.key, path, error);
+             failed, savedDirections(), c.key, path, error);
         return;
     }
     c.edited = false;

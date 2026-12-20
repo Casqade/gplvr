@@ -28,6 +28,7 @@ const HotkeyBinding kBindings[] = {
     {"vrCameraDownKey", "Camera down", &g_options.vrCameraDownKey, false, false, false},
     {"vrCameraLeftKey", "Camera left", &g_options.vrCameraLeftKey, false, false, false},
     {"vrCameraRightKey", "Camera right", &g_options.vrCameraRightKey, false, false, false},
+    {"vrCameraResetKey", "Reset camera position", &g_options.vrCameraResetKey, false, false, false},
     {"vrMirrorTweakKey", "Mirror setup", &g_options.vrMirrorTweakKey, true, false, true},
     {"vrMirrorModeKey", "Mirror mode", &g_options.vrMirrorModeKey, true, false, false},
     {"vrMouseLookKey", "Mouse look", &g_options.vrMouseLookKey, true, false, false},
@@ -199,8 +200,15 @@ void pollCamera() {
 
     float move[kCameraDirections] = {};
     bool  any = false;
-    bool  usable = g_options.vr && !windowInFrontEnd() && !vrMenuActive() && cameraConfigKey() &&
+    bool  usable = !windowInFrontEnd() && !vrMenuActive() && cameraConfigKey() &&
                    !hotkeyCaptureBusy();
+    if (hotkeyActionPressed(&g_options.vrCameraResetKey) && usable) {
+        g_cameraMoving = false;
+        for (int direction = 0; direction < kCameraScale; ++direction)
+            cameraConfigSetValue(direction, cameraConfigDefault(direction));
+        cameraConfigSave();
+        return;
+    }
     if (usable) {
         bool typingChecked = false;
         bool typing = false;

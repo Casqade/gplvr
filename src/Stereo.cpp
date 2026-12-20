@@ -1348,6 +1348,27 @@ void localToWorld(const float m[9], float lx, float ly, float lz, float& wx, flo
     wz = m[6] * lx + m[7] * ly + m[8] * lz;
 }
 
+bool flatCameraOffset(const float orientation[9], float world[3]) {
+    int driver = -1, team = -1;
+    const char* reason = nullptr;
+    if (!rebase(kViewCameraMode)) {
+        reason = "the camera mode cannot be located";
+    } else if (!cockpitCamera()) {
+        if (cameraConfigKey()) cameraConfigViewedTeam(-1, "outside cockpit view");
+        return false;
+    } else if (!viewedTeam(driver, team, reason)) {
+        reason = "the viewed driver index cannot be located";
+    }
+    cameraConfigViewedTeam(team, reason);
+    if (!cameraConfigKey()) {
+        return false;
+    }
+    float local[3];
+    if (!cameraConfigOffset(local)) return false;
+    localToWorld(orientation, local[0], local[1], local[2], world[0], world[1], world[2]);
+    return true;
+}
+
 void stereoBind(const Binding& binding) {
     g_entries = Entries{};
 

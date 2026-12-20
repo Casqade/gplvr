@@ -430,13 +430,14 @@ struct Options {
 
     // Move the cockpit camera while the key is held, as the VR menu's Camera position does
     // (CameraConfig.h); the viewed car's position is saved when the last one is let go. Unbound
-    // (none) by default; meant for a POV hat's directions. Not debug keys. VR only.
+    // (none) by default. Flat and VR share bindings and save separate positions.
     int vrCameraForwardKey = 0;
     int vrCameraBackKey = 0;
     int vrCameraUpKey = 0;
     int vrCameraDownKey = 0;
     int vrCameraLeftKey = 0;
     int vrCameraRightKey = 0;
+    int vrCameraResetKey = 0;
     // Metres a second the camera keys move it, above 0 and at most 1.
     float vrCameraMoveSpeed = 0.10f;
 

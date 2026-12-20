@@ -4,7 +4,7 @@
 
 namespace gplvr {
 
-// Per-car COCKPIT CAMERA POSITION, VR only: where the driver's eyes sit in the cockpit, moved
+// Per-car COCKPIT CAMERA POSITION: where the driver's eyes sit in the cockpit, moved
 // from where GPL puts them by an offset in the car's own axes.
 //
 // Keyed exactly as the mirror presets are -- `<cardir>/<teamfolder>`, lower case, through
@@ -17,8 +17,8 @@ namespace gplvr {
 //     forward=0.050
 //     scale=1.000
 //
-// A car with no section sits where GPL puts it: 0, 0, 0, at scale 1. Everything here runs on the
-// render thread: stereoRender reads and resolves, the VR menu's camera mode edits.
+// Flat mode uses gplvr_camera_flat.ini with the same section names and three offsets.
+// A car with no section sits where GPL puts it. Everything runs on the render thread.
 //
 // THE SCALE is vrWorldScale for this car alone, multiplied into it: above 1 the cockpit and the
 // world look bigger, because the head's movement and the eye separation are divided by it about
@@ -47,7 +47,7 @@ inline float cameraConfigDefault(int direction) { return direction == kCameraSca
 // Called at the end of loadOptions: forget the car, so the next frame reads its section again.
 void cameraConfigReset();
 
-// The viewed car's team, as gpl_driverGetTeamIndex returned it, from stereoRender on a cockpit
+// The viewed car's team, as gpl_driverGetTeamIndex returned it, on a cockpit
 // frame; negative when it could not be read, with the reason. Cheap when nothing changed: the
 // file is read only when the team or the car set does. An unsaved edit is DISCARDED when the
 // viewed car changes -- nothing ever writes a car that is not in view.
