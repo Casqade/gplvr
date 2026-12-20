@@ -598,6 +598,7 @@ struct Options {
     // game's own frames are paced. Its layout is gplvr_pribluda.ini. The seat is the pose at
     // the last recentre, so a fixed panel appears after the first one.
     int vrHudMode = 1;
+    bool vrHudPlacementMode = false;
 
     // Where the panel hangs, one set per mode: its centre this many metres ahead, below and
     // to the right, and its width in metres (the height follows the monitor's shape). It

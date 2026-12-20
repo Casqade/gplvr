@@ -49,6 +49,12 @@ enum class Stage {
     Failed,
 };
 
+struct WidgetImage {
+    GLuint texture = 0;
+    int width = 0, height = 0;
+    bool ready = false;
+};
+
 struct State {
     Stage stage = Stage::Off;
 
@@ -81,6 +87,11 @@ struct State {
     int              hudHeight = 0;
     GLuint           hudTexture = 0;
     GLuint           hudFramebuffer = 0;
+    WidgetImage      widgets[16];
+    GLuint           widgetFramebuffer = 0;
+    bool             separateHud = false;
+    bool             widgetsInFrame = false;
+    int              widgetErrors = 0;
     GLint            hudPreviousFramebuffer = 0;
     bool             hudBound = false;
     bool             hudPending = false;  // hudTexture holds an image not yet copied
@@ -375,6 +386,15 @@ bool createDevice(State& state) {
 }
 
 void releaseHudTextures(State& state) {
+    if (state.widgetFramebuffer && state.gl.deleteFramebuffers)
+        state.gl.deleteFramebuffers(1, &state.widgetFramebuffer);
+    state.widgetFramebuffer = 0;
+    for (auto& image : state.widgets) {
+        if (image.texture && state.gl.deleteTextures) state.gl.deleteTextures(1, &image.texture);
+        image = {};
+    }
+    state.separateHud = false;
+    state.widgetsInFrame = false;
     for (uint32_t slot = 0; slot < kFrameSlots; ++slot) {
         glInteropUnregister(state.gl, state.interopDevice, state.hudShared[slot]);
         if (state.hudTextures[slot]) state.hudTextures[slot]->Release();
@@ -809,7 +829,7 @@ void noteRaceGate(State& state, const char* reason) {
 
 // Pribluda's panel is 2048 texels wide whatever the monitor is: at the default 0.6 m that
 // is over three texels a millimetre, finer than a headset resolves at arm's length.
-constexpr int kHudTextureWidth = 2048;
+constexpr int kHudTextureWidth = kHudLayoutWidth;
 
 // How long the panel layer stays published after the last panel image. Long enough to ride
 // over a frame that skips the draw, short enough that leaving a race clears it at once.
@@ -1114,7 +1134,8 @@ void quatRotate(float qx, float qy, float qz, float qw, const float v[3], float 
 // turned toward the origin by a yaw about +y after a pitch about +x. Bottom-left,
 // bottom-right, top-right, top-left, which are texture (0,0) (1,0) (1,1) (0,1): GL drew the
 // panel bottom-up.
-void panelCorners(const HudPlacement& placement, float aspect, float corners[4][3]) {
+void panelCorners(const HudPlacement& placement, float aspect, float corners[4][3],
+                  float lift = 0) {
     float right = placement.right;
     float up = -placement.down;
     float ahead = placement.ahead;
@@ -1129,7 +1150,7 @@ void panelCorners(const HudPlacement& placement, float aspect, float corners[4][
     float halfH = halfW * aspect;
     static const float kSigns[4][2] = {{-1.0f, -1.0f}, {1.0f, -1.0f}, {1.0f, 1.0f}, {-1.0f, 1.0f}};
     for (int i = 0; i < 4; ++i) {
-        float local[3] = {kSigns[i][0] * halfW, kSigns[i][1] * halfH, 0.0f};
+        float local[3] = {kSigns[i][0] * halfW, kSigns[i][1] * halfH + lift, 0.0f};
         float turned[3];
         quatRotate(cy * sp, sy * cp, -sy * sp, cy * cp, local, turned);
         corners[i][0] = right + turned[0];
@@ -1172,13 +1193,20 @@ constexpr float kMonitorHudNear = 0.02f;  // metres; a corner closer than this i
 // `uMax`/`vMax`: the part of the texture the image fills from GL's origin (the VR menu's
 // image is the bottom-left of its panel).
 bool drawPanelInEye(State& state, const WindowPicture& picture, int eye, bool seat,
-                    const float corners[4][3], float uMax = 1.0f, float vMax = 1.0f) {
+                    const float corners[4][3], float uMax = 1.0f, float vMax = 1.0f,
+                    const int* target = nullptr, bool outline = false) {
     GlFunctions&      gl = state.gl;
     const SharedView& view = state.monitorViews[eye];
     int rx = static_cast<int>(state.block->eyeRect[eye][0]);
     int ry = static_cast<int>(state.block->eyeRect[eye][1]);
     int rw = static_cast<int>(state.block->eyeRect[eye][2]);
     int rh = static_cast<int>(state.block->eyeRect[eye][3]);
+    if (target) {
+        rx = target[0];
+        ry = target[1];
+        rw = target[2];
+        rh = target[3];
+    }
     if (rw <= 0 || rh <= 0 || picture.srcWidth <= 0) return false;
     if (rx < picture.srcX || rx + rw > picture.srcX + picture.srcWidth) return false;
 
@@ -1246,7 +1274,7 @@ bool drawPanelInEye(State& state, const WindowPicture& picture, int eye, bool se
                static_cast<int>(std::ceil(wy + wh)) - sy);
 
     static const GLfloat kTexture[4][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
-    gl.begin(GL_QUADS);
+    gl.begin(outline ? GL_LINE_LOOP : GL_QUADS);
     for (int i = 0; i < 4; ++i) {
         float w = window[i][2];
         gl.texCoord2f(kTexture[i][0] * uMax, kTexture[i][1] * vMax);
@@ -1254,6 +1282,131 @@ bool drawPanelInEye(State& state, const WindowPicture& picture, int eye, bool se
     }
     gl.end();
     return true;
+}
+
+// Start at the centre of the widget on its original plane. Swing that point
+// around the viewer, then face its new quad toward the origin of its space.
+bool widgetCorners(State& state, int index, bool& seat, float corners[4][3]) {
+    float x, y, w, h;
+    if (!pribludaElementBox(index, x, y, w, h)) return false;
+    auto p = pribludaWidgetPose(index);
+    seat = p.space ? p.space == 1 : hudLayer() == 2;
+    if (seat && !state.block->seatGeneration) return false;
+    auto base = seat ? g_options.vrHudSeat : g_options.vrHudHead;
+    float aspect = static_cast<float>(state.hudHeight) / state.hudWidth;
+    float plane[4][3];
+    panelCorners(base, aspect, plane);
+    float centre[3];
+    for (int k = 0; k < 3; ++k)
+        centre[k] = plane[3][k] + (x + w * 0.5f) * (plane[2][k] - plane[3][k]) +
+                    (y + h * 0.5f) * (plane[0][k] - plane[3][k]);
+    float level = std::sqrt(centre[0] * centre[0] + centre[2] * centre[2]);
+    float distance = std::sqrt(level * level + centre[1] * centre[1]) + p.depth;
+    if (distance < 0.2f) distance = 0.2f;
+    float yaw = std::atan2(centre[0], -centre[2]) + p.yaw * 0.017453293f;
+    float pitch = std::atan2(centre[1], level) + p.pitch * 0.017453293f;
+    if (pitch > 1.54f) pitch = 1.54f;
+    if (pitch < -1.54f) pitch = -1.54f;
+    auto& image = state.widgets[index];
+    float pixelWidth = image.ready ? static_cast<float>(image.width) : std::fmax(100.f, w * state.hudWidth);
+    float pixelHeight = image.ready ? static_cast<float>(image.height) : std::fmax(50.f, h * state.hudHeight);
+    HudPlacement placement;
+    placement.right = distance * std::cos(pitch) * std::sin(yaw);
+    placement.down = -distance * std::sin(pitch);
+    placement.ahead = distance * std::cos(pitch) * std::cos(yaw);
+    placement.width = base.width * pixelWidth / state.hudWidth * p.scale;
+    panelCorners(placement, pixelHeight / pixelWidth, corners);
+    return true;
+}
+
+// Draw into the same stereo target the game just painted. Both normal and
+// extra frames pass here before the cursor, window blit and interop unlock.
+void drawStereoWidgets(State& state) {
+    state.widgetsInFrame = false;
+    if (!state.separateHud || !state.block || !hudLayer() || !pribludaPanelLive() ||
+        !vrFrustumInjected() || !vrLastRenderedViews(state.monitorViews)) return;
+    auto& gl = state.gl;
+    int rect[2][4];
+    int width, height;
+    if (!stereoEyeRect(0, rect[0]) || !stereoEyeRect(1, rect[1]) ||
+        (!renderTargetSize(width, height) && !glDrawableSize(gl, width, height))) return;
+    if (!gl.vertex4f || !gl.texCoord2f || !gl.texEnvi || !gl.scissor || !gl.blendFunc ||
+        !gl.pushAttrib || !gl.popAttrib || !gl.pushMatrix || !gl.popMatrix ||
+        !gl.matrixMode || !gl.loadIdentity || !gl.ortho || !gl.polygonMode ||
+        !gl.enable || !gl.disable || !gl.begin || !gl.end || !gl.color4f || !gl.colorMask) {
+        if (state.widgetErrors++ < 5) logf("vr: missing GL functions for stereo widgets");
+        return;
+    }
+    GLint bound = 0, mode = 0;
+    gl.getIntegerv(kGlFramebufferBinding, &bound);
+    if (static_cast<GLuint>(bound) != renderTargetFramebuffer()) {
+        if (state.widgetErrors++ < 5)
+            logf("vr: stereo widgets skipped, framebuffer %d, expected %u", bound, renderTargetFramebuffer());
+        return;
+    }
+    WindowPicture picture;
+    picture.srcWidth = picture.dstWidth = width;
+    picture.srcHeight = picture.dstHeight = height;
+    gl.getIntegerv(GL_MATRIX_MODE, &mode);
+    gl.pushAttrib(GL_ALL_ATTRIB_BITS);
+    gl.viewport(0, 0, width, height);
+    gl.matrixMode(GL_PROJECTION);
+    gl.pushMatrix();
+    gl.loadIdentity();
+    gl.ortho(0, width, 0, height, -1, 1);
+    gl.matrixMode(GL_MODELVIEW);
+    gl.pushMatrix();
+    gl.loadIdentity();
+    gl.disable(GL_DEPTH_TEST);
+    gl.disable(GL_STENCIL_TEST);
+    gl.disable(GL_ALPHA_TEST);
+    gl.disable(GL_CULL_FACE);
+    gl.disable(GL_LIGHTING);
+    gl.disable(GL_FOG);
+    gl.disable(GL_COLOR_LOGIC_OP);
+    gl.disable(GL_TEXTURE_1D);
+    gl.disable(GL_LINE_STIPPLE);
+    gl.polygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    gl.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gl.enable(GL_SCISSOR_TEST);
+    gl.enable(GL_BLEND);
+    gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    gl.texEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    int selected = vrMenuEditingWidgets() || pribludaTweakActive() ? pribludaElementSelected() : -1;
+    int drawn = 0;
+    for (int i = 0; i < pribludaElementCount() && i < 16; ++i) {
+        auto& image = state.widgets[i];
+        if (!image.ready && i != selected) continue;
+        bool seat = false;
+        float corners[4][3];
+        if (!widgetCorners(state, i, seat, corners)) continue;
+        if (image.ready) {
+            gl.enable(GL_TEXTURE_2D);
+            gl.bindTexture(GL_TEXTURE_2D, image.texture);
+            for (int eye = 0; eye < 2; ++eye)
+                if (drawPanelInEye(state, picture, eye, seat, corners, 1, 1, rect[eye])) ++drawn;
+        }
+        if (i == selected) {
+            gl.disable(GL_TEXTURE_2D);
+            gl.color4f(1, image.ready ? 0.85f : 0.2f, 0.15f, 1);
+            for (int eye = 0; eye < 2; ++eye)
+                drawPanelInEye(state, picture, eye, seat, corners, 1, 1, rect[eye], true);
+        }
+    }
+    gl.matrixMode(GL_MODELVIEW);
+    gl.popMatrix();
+    gl.matrixMode(GL_PROJECTION);
+    gl.popMatrix();
+    gl.popAttrib();
+    gl.matrixMode(static_cast<GLenum>(mode));
+    state.widgetsInFrame = true;
+    static int previous = -1, reports = 0;
+    if (drawn != previous && reports < 24) {
+        ++reports;
+        previous = drawn;
+        logf("vr: stereo widgets, %d visible quad draws across both eyes, target %dx%d",
+             drawn, width, height);
+    }
 }
 
 // Logged when the answer changes, capped: entering and leaving races flips it.
@@ -1329,17 +1482,18 @@ void drawMonitorHud(State& state, int monitorEye) {
     // monitor. The menu's own absence is the VR menu's counters, not this one's.
     noteMonitorHud(state, reason, monitorEye);
 
-    const bool drawHudPanel = reason == nullptr;
+    const bool drawHudPanel = reason == nullptr && !state.separateHud;
     const bool drawMenuPanel = common == nullptr && state.menuTexture &&
                                state.block->menuVisible && state.block->menuWidthMetres > 0.0f;
     if (!drawHudPanel && !drawMenuPanel) return;
 
     float corners[4][3];
-    if (drawHudPanel)
-        panelCorners(layer == 1 ? g_options.vrHudHead : g_options.vrHudSeat,
-                     static_cast<float>(state.hudHeight) /
-                         static_cast<float>(state.hudWidth),
-                     corners);
+    if (drawHudPanel) {
+        auto placement = layer == 1 ? g_options.vrHudHead : g_options.vrHudSeat;
+        float lift = extendedHud(state.hudWidth, state.hudHeight) ? hudLift(placement.width) : 0;
+        panelCorners(placement, static_cast<float>(state.hudHeight) / state.hudWidth,
+                     corners, lift);
+    }
 
     GLint previousDraw = 0;
     GLint savedMode = GL_PROJECTION;
@@ -1984,7 +2138,7 @@ void presenterFrame(bool sideBySide, bool stretchToFill, const int* monoRect) {
         QueryPerformanceFrequency(&frequency);
         state.qpcFrequency = frequency.QuadPart;
     }
-    bool hudLive = state.hudPublishedQpc &&
+    bool hudLive = !state.separateHud && state.hudPublishedQpc &&
                    transferEnd.QuadPart - state.hudPublishedQpc <
                        static_cast<LONGLONG>(state.qpcFrequency * kHudGraceSeconds);
     InterlockedExchange(reinterpret_cast<volatile LONG*>(&block->hudLayer),
@@ -2047,7 +2201,7 @@ void presenterEndFrame() {
 
 void presenterBlitToWindow(int eye) {
     State& state = g_state;
-    state.monitorHudTaken = false;
+    state.monitorHudTaken = state.widgetsInFrame;
     // Cleared before the stage is looked at, so a stage that changed between the two calls
     // cannot leave the flag set and cost the next frame its picture.
     bool alreadyBlitted = state.windowBlitDone;
@@ -2119,6 +2273,8 @@ void presenterDrawCursor(bool sideBySide) {
     // on the monitor would be a puzzle rather than a feature.
     if (state.stage == Stage::Off || state.stage == Stage::Failed) return;
     if (!state.gl.module) return;
+    state.widgetsInFrame = false;
+    if (sideBySide && state.stage == Stage::Publishing) drawStereoWidgets(state);
     cursorOverlayDraw(state.gl, sideBySide);
 }
 
@@ -2342,14 +2498,78 @@ bool presenterHudBegin(int aspectWidth, int aspectHeight, int& width, int& heigh
     frameBudgetSwitch(kSpanPanelBind);
     gl.getIntegerv(kGlFramebufferBinding, &state.hudPreviousFramebuffer);
     gl.bindFramebuffer(kGlFramebuffer, state.hudFramebuffer);
+    GLint bound = 0;
+    gl.getIntegerv(kGlFramebufferBinding, &bound);
+    if (static_cast<GLuint>(bound) != state.hudFramebuffer) {
+        if (state.widgetErrors++ < 5)
+            logf("vr: HUD framebuffer %u requested, %d bound", state.hudFramebuffer, bound);
+        gl.bindFramebuffer(kGlFramebuffer, static_cast<GLuint>(state.hudPreviousFramebuffer));
+        return false;
+    }
     gl.viewport(0, 0, state.hudWidth, state.hudHeight);
     gl.clearColor(0.0f, 0.0f, 0.0f, 0.0f);
     gl.clear(GL_COLOR_BUFFER_BIT);
 
     state.hudBound = true;
+    state.separateHud = g_options.vrHudPlacementMode;
+    for (auto& image : state.widgets) image.ready = false;
     width = state.hudWidth;
     height = state.hudHeight;
     return true;
+}
+
+void presenterCaptureWidget(int element, int x, int y, int width, int height) {
+    State& s = g_state;
+    if (!s.hudBound || !s.separateHud || element < 0 || element >= 16 ||
+        width <= 0 || height <= 0 || x < 0 || y < 0 ||
+        width > s.hudWidth - x || height > s.hudHeight - y) {
+        if (s.widgetErrors++ < 5)
+            logf("vr: widget %d rejected crop %d,%d %dx%d", element, x, y, width, height);
+        return;
+    }
+    auto& gl = s.gl;
+    auto& image = s.widgets[element];
+    if (!s.widgetFramebuffer) gl.genFramebuffers(1, &s.widgetFramebuffer);
+    if (!image.texture) gl.genTextures(1, &image.texture);
+    GLint saved = 0;
+    gl.getIntegerv(GL_TEXTURE_BINDING_2D, &saved);
+    gl.bindTexture(GL_TEXTURE_2D, image.texture);
+    GLint texture = 0;
+    gl.getIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+    if (image.texture && static_cast<GLuint>(texture) == image.texture &&
+        (image.width != width || image.height != height)) {
+        gl.texImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+        gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, kGlClampToEdge);
+        gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, kGlClampToEdge);
+    }
+    gl.bindTexture(GL_TEXTURE_2D, static_cast<GLuint>(saved));
+    gl.bindFramebuffer(kGlDrawFramebuffer, s.widgetFramebuffer);
+    GLint bound = 0, source = 0;
+    gl.getIntegerv(kGlFramebufferBinding, &bound);
+    gl.getIntegerv(kGlReadFramebufferBinding, &source);
+    GLenum status = 0;
+    if (s.widgetFramebuffer && static_cast<GLuint>(bound) == s.widgetFramebuffer &&
+        static_cast<GLuint>(source) == s.hudFramebuffer && image.texture &&
+        static_cast<GLuint>(texture) == image.texture) {
+        gl.framebufferTexture2D(kGlDrawFramebuffer, kGlColorAttachment0, GL_TEXTURE_2D,
+                                image.texture, 0);
+        status = gl.checkFramebufferStatus(kGlDrawFramebuffer);
+        if (status == kGlFramebufferComplete) {
+            gl.disable(GL_SCISSOR_TEST);
+            int bottom = s.hudHeight - y - height;
+            gl.blitFramebuffer(x, bottom, x + width, bottom + height, 0, 0, width, height,
+                               GL_COLOR_BUFFER_BIT, GL_NEAREST);
+            image.width = width;
+            image.height = height;
+            image.ready = true;
+        }
+    }
+    gl.bindFramebuffer(kGlFramebuffer, s.hudFramebuffer);
+    if (!image.ready && s.widgetErrors++ < 5)
+        logf("vr: widget %d capture failed, source %d target %d texture %d status %04X",
+             element, source, bound, texture, status);
 }
 
 void presenterHudEnd() {
@@ -2364,7 +2584,7 @@ void presenterHudEnd() {
     LARGE_INTEGER now;
     QueryPerformanceCounter(&now);
     state.hudDrawnQpc = now.QuadPart;
-    state.hudPending = true;
+    state.hudPending = !state.separateHud;
 }
 
 bool presenterMenuBegin(int width, int height, int& actualWidth, int& actualHeight) {

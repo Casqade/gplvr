@@ -77,6 +77,7 @@ bool vrMenuBeamOnGplMenu();
 // True while the menu or a tweak mode is open, so the key poll can keep the game from
 // also acting on whatever the driver is doing.
 bool vrMenuActive();
+bool vrMenuEditingWidgets();
 
 // True when `hand`'s aim ray meets the replay panel this poll -- the same test the replay
 // pointer applies before it clicks, so a press it is true for belongs to GPL's widgets and one it

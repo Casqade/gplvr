@@ -41,6 +41,17 @@
 
 namespace gplvr {
 
+// The lower 16:9 half retains the saved placement. Translate along the
+// panel's local up axis after computing its orientation from that placement.
+inline constexpr int kHudLayoutWidth = 2048;
+inline constexpr int kHudLayoutHeight = 1152;
+inline constexpr bool extendedHud(int width, int height) {
+    return width == kHudLayoutWidth && height == 2 * kHudLayoutHeight;
+}
+inline constexpr float hudLift(float widthMetres) {
+    return widthMetres * (9.0f / 32.0f);
+}
+
 inline constexpr uint32_t kControlMagic = 0x52565047;  // 'GPVR'
 // 16: the VR menu panel is one fixed size and each slot names the part its image fills;
 // 15: the VR menu's own quad layer and the runtime's input-source names;

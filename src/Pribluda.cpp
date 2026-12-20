@@ -140,9 +140,8 @@ constexpr int         kUnset = INT_MIN;
 // panel's own width already scales everything on it together.
 constexpr float kPanelFontShare = 9.0f * 2.0f / 2560.0f;
 
-// The panel's shape when gplvr_pribluda.ini lays it out: 16:9 on every monitor, the shape the
-// file's fractions were placed on. It followed the monitor, which squashed an ultrawide's
-// panel to 3.56:1 -- past the 3:1 at which pribluda switches to its triple-screen layout.
+// The file's coordinate system spans one 16:9 dashboard. The OpenXR panel
+// stacks two such areas and the stereo widget scratch buffer uses one.
 constexpr int kPanelAspectWidth = 16;
 constexpr int kPanelAspectHeight = 9;
 
@@ -152,9 +151,9 @@ constexpr int kPanelAspectHeight = 9;
 constexpr const char* kDefaultLayout =
     "; gplvr_pribluda.ini -- Pribluda layout in VR.\r\n"
     ";\r\n"
-    "; POSITIONS ARE FRACTIONS OF THE PANEL, 0 to 1. X runs left to right, Y top to bottom:\r\n"
-    "; 0,0 is the panel's top-left corner and 1,1 its bottom-right. A widget's X and Y place\r\n"
-    "; its top-left corner.\r\n"
+    "; X runs from 0 (left) to 1 (right). Y runs from -1 (top) through 0 (middle)\r\n"
+    "; to 1 (bottom). Existing positions occupy the lower half of the OpenXR panel.\r\n"
+    "; X and Y place the widget's top-left corner.\r\n"
     ";\r\n"
     "; Same section and key names as PRIBLUDA.INI. Only positions, `show` and the dash's\r\n"
     "; `width` are read; colours, driver counts and key bindings still come from PRIBLUDA.INI.\r\n"
@@ -417,7 +416,7 @@ Fraction mapFraction(const char* key, double fallback, double low, double high) 
 void loadMap() {
     g_layout.circuit.show = readInt("map", "show") != 0;
     g_layout.circuit.x = mapFraction("X", 0.8, 0, 1);
-    g_layout.circuit.y = mapFraction("Y", 0.05, 0, 1);
+    g_layout.circuit.y = mapFraction("Y", 0.05, -1, 1);
     g_layout.mapSize = mapFraction("size", 1, 0.5, 4).value;
     g_mapShow = g_layout.circuit.show ? 1 : 0;
 }
@@ -431,7 +430,18 @@ double readDamageSize() {
 }
 
 int toPixels(const Fraction& f, int size) {
-    return static_cast<int>(f.value * size + 0.5);
+    return static_cast<int>(f.value * size + (f.value < 0 ? -0.5 : 0.5));
+}
+
+// Layout files use the original panel height as a unit. Y=0 is the seam,
+// Y=-1 the new top. Flat mode can also have a 2048 x 2304 drawable.
+int panelExtension(int width, int height) {
+    return g_options.vr && extendedHud(width, height) ? height / 2 : 0;
+}
+
+int panelY(const Fraction& y, int width, int height) {
+    int extra = panelExtension(width, height);
+    return extra + toPixels(y, height - extra);
 }
 
 // Write gplvr_pribluda.ini with the default layout. CREATE_NEW, so an existing file is
@@ -449,8 +459,9 @@ DWORD writeDefaultLayout() {
     return error;
 }
 
-// Read gplvr_pribluda.ini once, writing the default first if it is not there. Everything
-// stays in memory from here on.
+void loadWidgetPoses();
+
+// Read gplvr_pribluda.ini once, writing the default first if it is not there.
 void loadLayout() {
     pathsOwnFile(g_layoutPath, sizeof(g_layoutPath), kLayoutFile);
 
@@ -485,6 +496,7 @@ void loadLayout() {
     if (!g_layout.damage.y.set) g_layout.damage.y = {true, kDamageDefaultY};
     g_layout.damageSize = readDamageSize();
     loadMap();
+    loadWidgetPoses();
 
     g_layout.present = true;
     logf("pribluda: panel layout read from %s -- positions are fractions of the panel",
@@ -802,7 +814,15 @@ void buildCopies(int width, int height) {
     for (int i = 0; i < kPanelCount; ++i) {
         const Override& o = g_layout.panel[i];
         if (o.x.set) setInt(g_panels, kPanels[i].x, toPixels(o.x, width));
-        if (o.y.set) setInt(g_panels, kPanels[i].y, toPixels(o.y, height));
+        if (o.y.set) setInt(g_panels, kPanels[i].y, panelY(o.y, width, height));
+    }
+
+    // Pribluda uses this ratio times screen height as a minimum board height.
+    if (panelExtension(width, height)) {
+        double ratio;
+        std::memcpy(&ratio, g_panels + kOffBarRatio, sizeof(ratio));
+        ratio *= 0.5;
+        std::memcpy(g_panels + kOffBarRatio, &ratio, sizeof(ratio));
     }
 
     // The dash puts its row blackBarRatio of its screen's height up from the bottom, 2
@@ -824,9 +844,10 @@ Box dashArea(int width, int height) {
     Box b;
     b.width = g_layout.dashWidth.set ? toPixels(g_layout.dashWidth, width) : width;
     if (b.width < 1) b.width = 1;
-    b.height = height;
+    b.height = height - panelExtension(width, height);
     b.x = g_layout.dash.x.set ? toPixels(g_layout.dash.x, width) : 0;
-    b.y = g_layout.dash.y.set ? toPixels(g_layout.dash.y, height) : 0;
+    b.y = g_layout.dash.y.set ? panelY(g_layout.dash.y, width, height)
+                             : panelExtension(width, height);
     return b;
 }
 
@@ -881,6 +902,40 @@ constexpr Element kElements[] = {
     {"track map", kPanelMap, -1, -1, -1, -1},
 };
 constexpr int kElementCount = sizeof(kElements) / sizeof(kElements[0]);
+WidgetPose g_poses[kElementCount];
+bool g_poseDirty[kElementCount] = {};
+
+const char* widgetKey(int index) {
+    return kElements[index].panel == kPanelMap ? "track_map" : kElements[index].name;
+}
+
+float bounded(float value, float low, float high) {
+    return value >= low ? (value > high ? high : value) : low;
+}
+
+WidgetPose checkedPose(WidgetPose p) {
+    p.yaw = bounded(p.yaw, -170, 170);
+    p.pitch = bounded(p.pitch, -100, 100);
+    p.depth = bounded(p.depth, -2, 4);
+    p.scale = bounded(p.scale, 0.25f, 4);
+    if (p.space < 0 || p.space > 2) p.space = 0;
+    return p;
+}
+
+void loadWidgetPoses() {
+    for (int i = 0; i < kElementCount; ++i) {
+        char text[128] = {};
+        if (!GetPrivateProfileStringA("stereo widgets", widgetKey(i), "", text,
+                                      sizeof(text), g_layoutPath) && kElements[i].panel == kPanelMap)
+            GetPrivateProfileStringA("stereo widgets", "track map", "", text,
+                                     sizeof(text), g_layoutPath);
+        WidgetPose p;
+        if (sscanf_s(text, "%f %f %f %f %d", &p.yaw, &p.pitch, &p.depth, &p.scale,
+                     &p.space) != 5) p = {};
+        g_poses[i] = checkedPose(p);
+        g_poseDirty[i] = false;
+    }
+}
 constexpr int kPanelTyres = 1;
 constexpr int kPanelPatch = 2;
 
@@ -972,6 +1027,8 @@ bool elementBox(int element, int width, int height, Box& box) {
     const Element& e = kElements[element];
     if (e.panel == kPanelMap) {
         pribludaMapBox(width, height, box.x, box.y, box.width);
+        if (g_options.vrHudPlacementMode && g_layout.circuit.y.value < 0)
+            box.y = toPixels(g_layout.circuit.y, height);
         box.height = box.width;
         return true;
     }
@@ -980,7 +1037,7 @@ bool elementBox(int element, int width, int height, Box& box) {
         Fraction* y = nullptr;
         if (!elementPosition(element, x, y)) return false;
         box.x = toPixels(*x, width);
-        box.y = toPixels(*y, height);
+        box.y = panelY(*y, width, height);
         box.width = g_damageWidth > kOutlineMinSize ? g_damageWidth : kOutlineMinSize;
         box.height = g_damageHeight > kOutlineMinSize ? g_damageHeight : kOutlineMinSize;
         return true;
@@ -997,7 +1054,7 @@ bool elementBox(int element, int width, int height, Box& box) {
     Fraction* y = nullptr;
     if (!elementPosition(element, x, y)) return false;
     box.x = toPixels(*x, width);
-    box.y = toPixels(*y, height);
+    box.y = panelY(*y, width, height);
     box.width = g_panelBoxSizes[e.width];
     box.height = g_panelBoxSizes[e.height];
     if (e.otherWidth >= 0 && g_panelBoxSizes[e.otherWidth] > box.width)
@@ -1022,12 +1079,13 @@ void selectNext(int step) {
 
 // One axis of the selected element. It is kept on the panel in the direction it is moving,
 // and never pulled back from where the file already put it.
-void moveAxis(Fraction& position, double delta, int extent, int size) {
+void moveAxis(Fraction& position, double delta, int extent, int size, double minimum = 0) {
     double limit = size > 0 ? 1.0 - static_cast<double>(extent) / size : 1.0;
     if (limit < 0.0) limit = 0.0;
     double value = position.value + delta;
     if (delta > 0.0 && value > limit) value = position.value > limit ? position.value : limit;
-    if (delta < 0.0 && value < 0.0) value = position.value < 0.0 ? position.value : 0.0;
+    if (delta < 0.0 && value < minimum)
+        value = position.value < minimum ? position.value : minimum;
     if (value != position.value) {
         position.value = value;
         g_tweak.moved = true;
@@ -1090,28 +1148,42 @@ void saveLayout() {
     int   failed = 0;
     DWORD error = 0;
     for (int i = 0; i < kPanelCount; ++i) {
-        writeFraction(kPanels[i].section, kPanels[i].xKey, g_layout.panel[i].x, written,
-                      failed, error);
-        writeFraction(kPanels[i].section, kPanels[i].yKey, g_layout.panel[i].y, written,
-                      failed, error);
+        if (!g_options.vrHudPlacementMode) {
+            writeFraction(kPanels[i].section, kPanels[i].xKey, g_layout.panel[i].x, written,
+                          failed, error);
+            writeFraction(kPanels[i].section, kPanels[i].yKey, g_layout.panel[i].y, written,
+                          failed, error);
+        }
         writeShow(kPanels[i].section, kPanels[i].showKey, i, written, failed, error);
     }
-    writeFraction("dash", "X", g_layout.dash.x, written, failed, error);
-    writeFraction("dash", "Y", g_layout.dash.y, written, failed, error);
-    writeFraction("dash", "width", g_layout.dashWidth, written, failed, error);
+    if (!g_options.vrHudPlacementMode) {
+        writeFraction("dash", "X", g_layout.dash.x, written, failed, error);
+        writeFraction("dash", "Y", g_layout.dash.y, written, failed, error);
+        writeFraction("dash", "width", g_layout.dashWidth, written, failed, error);
+        writeFraction("damage", "X", g_layout.damage.x, written, failed, error);
+        writeFraction("damage", "Y", g_layout.damage.y, written, failed, error);
+        char size[32] = {};
+        _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.damageSize);
+        writeValue("damage", "size", size, written, failed, error);
+        writeFraction("map", "X", g_layout.circuit.x, written, failed, error);
+        writeFraction("map", "Y", g_layout.circuit.y, written, failed, error);
+        _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.mapSize);
+        writeValue("map", "size", size, written, failed, error);
+    }
     writeShow("dash", "show", -1, written, failed, error);
-    writeFraction("damage", "X", g_layout.damage.x, written, failed, error);
-    writeFraction("damage", "Y", g_layout.damage.y, written, failed, error);
-    char size[32] = {};
-    _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.damageSize);
-    writeValue("damage", "size", size, written, failed, error);
     writeShow("damage", "show", kPanelDamage, written, failed, error);
-    writeFraction("map", "X", g_layout.circuit.x, written, failed, error);
-    writeFraction("map", "Y", g_layout.circuit.y, written, failed, error);
-    _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.mapSize);
-    writeValue("map", "size", size, written, failed, error);
     writeShow("map", "show", kPanelMap, written, failed, error);
-    g_tweak.moved = false;
+    for (int i = 0; i < kElementCount; ++i) {
+        if (!g_poseDirty[i]) continue;
+        auto p = g_poses[i];
+        char text[128];
+        _snprintf_s(text, sizeof(text), _TRUNCATE, " %.3f %.3f %.4f %.4f %d",
+                    p.yaw, p.pitch, p.depth, p.scale, p.space);
+        int before = failed;
+        writeValue("stereo widgets", widgetKey(i), text, written, failed, error);
+        g_poseDirty[i] = before != failed;
+    }
+    g_tweak.moved = failed != 0;
     if (failed) {
         logf("pribluda: %d of %d HUD values could not be written to %s (error %lu) -- the "
              "panel keeps them until the game exits",
@@ -1214,10 +1286,10 @@ void drawTweakOutline(const GlFunctions& gl, int width, int height) {
 // The damage table at its place on the panel, its text the layout's multiple of the panel's, on the
 // same backdrop opacity as pribluda's boxes. Only with the layout file, whose fractions are what
 // place it.
-void drawDamage(const GlFunctions& gl, int width, int height) {
-    if (!g_layout.present || !g_damageShow) return;
-    int x = toPixels(g_layout.damage.x, width);
-    int y = toPixels(g_layout.damage.y, height);
+bool drawDamage(const GlFunctions& gl, int width, int height) {
+    if (!g_layout.present || !g_damageShow) return false;
+    int x = g_options.vrHudPlacementMode ? 4 : toPixels(g_layout.damage.x, width);
+    int y = g_options.vrHudPlacementMode ? 4 : panelY(g_layout.damage.y, width, height);
     int font = static_cast<int>(kPanelFontShare * width * g_layout.damageSize + 0.5);
     int drawnWidth = 0;
     int drawnHeight = 0;
@@ -1225,6 +1297,65 @@ void drawDamage(const GlFunctions& gl, int width, int height) {
                                g_damageShow == 2, drawnWidth, drawnHeight)) {
         g_damageWidth = drawnWidth;
         g_damageHeight = drawnHeight;
+        return true;
+    }
+    return false;
+}
+
+// Isolate each readout before copying it. Two overlapping positions in the old
+// layout can then move apart without either carrying pixels from its neighbour.
+void clearWidget(const GlFunctions& gl) {
+    gl.disable(GL_SCISSOR_TEST);
+    gl.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(GL_COLOR_BUFFER_BIT);
+}
+
+void drawWidgetSources(const GlFunctions& gl, int width, int height) {
+    buildCopies(width, height);
+    for (int i = 0; i < kElementCount; ++i) {
+        int panel = kElements[i].panel;
+        if (panel < -1 || !elementShown(i) || !elementSelectable(i)) continue;
+        clearWidget(gl);
+        if (panel == -1) {
+            Box area = dashArea(width, height);
+            drawPass(gl, g_dash, 4, -4, area.width, height, area.width, height);
+        } else {
+            unsigned char config[kConfigSize];
+            std::memcpy(config, g_panels, sizeof(config));
+            for (int j = 0; j < kPanelCount; ++j) {
+                if (j != panel) setFlag(config, kPanels[j].show, 0);
+                setInt(config, kPanels[j].x, 4);
+                setInt(config, kPanels[j].y, 4);
+            }
+            drawPass(gl, config, 0, 0, width, height, width, height);
+        }
+        // The live box globals belong to the panel inside this pass.
+        swapBoxSizes();
+        Box box = {};
+        bool measured = elementBox(i, width, height, box);
+        swapBoxSizes();
+        if (measured)
+            presenterCaptureWidget(i, 0, 0, box.width < width - 8 ? box.width + 8 : width,
+                                   box.height < height - 8 ? box.height + 8 : height);
+    }
+}
+
+void drawOwnWidgets(const GlFunctions& gl, int width, int height) {
+    for (int i = 0; i < kElementCount; ++i) {
+        int panel = kElements[i].panel;
+        if (panel == kPanelDamage && g_damageShow) {
+            clearWidget(gl);
+            if (drawDamage(gl, width, height))
+                presenterCaptureWidget(i, 0, 0, g_damageWidth < width - 8 ? g_damageWidth + 8 : width,
+                                       g_damageHeight < height - 8 ? g_damageHeight + 8 : height);
+        } else if (panel == kPanelMap && g_mapShow && trackMapReady()) {
+            clearWidget(gl);
+            trackMapDrawPanel(gl, width, height);
+            int x, y, side;
+            pribludaMapBox(width, height, x, y, side);
+            presenterCaptureWidget(i, x, y, side, side);
+        }
     }
 }
 
@@ -1239,11 +1370,13 @@ bool pribludaMapEnabled() {
 }
 
 void pribludaMapBox(int width, int height, int& x, int& y, int& side) {
-    int limit = width < height ? width : height;
+    int original = height - panelExtension(width, height);
+    int limit = width < original ? width : original;
     side = static_cast<int>(limit * 0.30 * g_layout.mapSize + 0.5);
     if (side > limit) side = limit;
     x = toPixels(g_layout.circuit.x, width);
-    y = toPixels(g_layout.circuit.y, height);
+    y = panelY(g_layout.circuit.y, width, height);
+    if (y < 0) y = 0;
     if (x > width - side) x = width - side;
     if (y > height - side) y = height - side;
 }
@@ -1289,7 +1422,7 @@ void pribludaDrawHud() {
     GlFunctions gl;
     if (!glResolve(gl) || !gl.viewport || !gl.pushAttrib || !gl.popAttrib ||
         !gl.matrixMode || !gl.pushMatrix || !gl.popMatrix || !gl.getIntegerv ||
-        !gl.disable || !gl.colorMask) {
+        !gl.disable || !gl.colorMask || !gl.clear || !gl.clearColor) {
         if (!g_reportedNoGl) {
             g_reportedNoGl = true;
             logf("pribluda: the overlay is bound but GL did not resolve, so there is no "
@@ -1321,7 +1454,9 @@ void pribludaDrawHud() {
     // Without the layout file pribluda's own monitor layout is mapped onto the panel, so the
     // panel keeps the monitor's shape for it.
     bool drawn = g_layout.present
-                     ? presenterHudBegin(kPanelAspectWidth, kPanelAspectHeight, width, height)
+                     ? presenterHudBegin(kPanelAspectWidth,
+                                         kPanelAspectHeight * (g_options.vrHudPlacementMode ? 1 : 2),
+                                         width, height)
                      : presenterHudBegin(monitorWidth, monitorHeight, width, height);
     float savedFont = *g_prib.fontSize;
     float font = savedFont;
@@ -1355,7 +1490,9 @@ void pribludaDrawHud() {
         font = kPanelFontShare * static_cast<float>(g_layout.present ? width : monitorWidth);
         *g_prib.fontSize = font;
 
-        if (g_layout.present) {
+        if (g_options.vrHudPlacementMode) {
+            drawWidgetSources(gl, width, height);
+        } else if (g_layout.present) {
             drawLayout(gl, width, height);
         } else {
             drawPass(gl, g_prib.config, 0, 0, width, height, monitorWidth, monitorHeight);
@@ -1376,12 +1513,16 @@ void pribludaDrawHud() {
 
         // gplvr's own widget, after pribluda's passes so it sits over them, and before the
         // outline, which is drawn round what it measured.
-        drawDamage(gl, width, height);
-        if (g_mapShow && trackMapReady()) trackMapDrawPanel(gl, width, height);
+        if (g_options.vrHudPlacementMode) {
+            drawOwnWidgets(gl, width, height);
+        } else {
+            drawDamage(gl, width, height);
+            if (g_mapShow && trackMapReady()) trackMapDrawPanel(gl, width, height);
+        }
 
         // After the swap back, so g_panelBoxSizes holds what this draw measured.
         frameBudgetSwitch(kSpanPanelOutline);
-        drawTweakOutline(gl, width, height);
+        if (!g_options.vrHudPlacementMode) drawTweakOutline(gl, width, height);
         g_tweak.drawnAt = qpcNow();
         g_tweak.panelWidth = width;
         g_tweak.panelHeight = height;
@@ -1478,8 +1619,18 @@ void pribludaPollTweak() {
         !elementBox(g_tweak.selected, g_tweak.panelWidth, g_tweak.panelHeight, box))
         return;
     double step = g_options.vrHudTweakSpeed * seconds;
+    if (g_options.vrHudPlacementMode) {
+        auto p = g_poses[g_tweak.selected];
+        p.yaw += static_cast<float>(dx * step * 180);
+        p.pitch -= static_cast<float>(dy * step * 180);
+        pribludaSetWidgetPose(g_tweak.selected, p);
+        return;
+    }
     if (dx) moveAxis(*x, dx * step, box.width, g_tweak.panelWidth);
-    if (dy) moveAxis(*y, dy * step, box.height, g_tweak.panelHeight);
+    if (dy) {
+        int extra = panelExtension(g_tweak.panelWidth, g_tweak.panelHeight);
+        moveAxis(*y, dy * step, box.height, g_tweak.panelHeight - extra, extra ? -1 : 0);
+    }
 }
 
 // -- the layout, for TweakApi -------------------------------------------------------------
@@ -1524,6 +1675,21 @@ bool pribludaResetLayout() {
 
 int pribludaElementSelected() { return g_tweak.selected; }
 
+WidgetPose pribludaWidgetPose(int element) {
+    return element >= 0 && element < kElementCount ? g_poses[element] : WidgetPose{};
+}
+
+bool pribludaSetWidgetPose(int element, WidgetPose pose) {
+    if (element < 0 || element >= kElementCount) return false;
+    auto& p = g_poses[element];
+    pose = checkedPose(pose);
+    if (p.yaw == pose.yaw && p.pitch == pose.pitch && p.depth == pose.depth &&
+        p.scale == pose.scale && p.space == pose.space) return false;
+    p = pose;
+    g_tweak.moved = g_poseDirty[element] = true;
+    return true;
+}
+
 void pribludaElementSelect(int element) {
     if (element < 0 || element >= kElementCount) return;
     g_tweak.selected = element;
@@ -1541,6 +1707,7 @@ bool pribludaElementPosition(int element, float& x, float& y) {
     if (!elementPosition(element, fx, fy)) return false;
     x = static_cast<float>(fx->value);
     y = static_cast<float>(fy->value);
+    if (panelExtension(g_tweak.panelWidth, g_tweak.panelHeight)) y = (y + 1) * 0.5f;
     return true;
 }
 
@@ -1558,7 +1725,11 @@ bool pribludaElementMove(int element, float dx, float dy) {
     bool wasMoved = g_tweak.moved;
     g_tweak.moved = false;
     if (dx != 0.0f) moveAxis(*fx, dx, box.width, g_tweak.panelWidth);
-    if (dy != 0.0f) moveAxis(*fy, dy, box.height, g_tweak.panelHeight);
+    if (dy != 0.0f) {
+        int extra = panelExtension(g_tweak.panelWidth, g_tweak.panelHeight);
+        moveAxis(*fy, dy * (extra ? 2 : 1), box.height, g_tweak.panelHeight - extra,
+                 extra ? -1 : 0);
+    }
     bool changed = g_tweak.moved;
     g_tweak.moved = wasMoved || changed;
     return changed;
@@ -1571,6 +1742,7 @@ bool pribludaElementSetPosition(int element, float x, float y) {
     if (!elementPosition(element, fx, fy)) return false;
     double clampedX = x < 0.0f ? 0.0 : (x > 1.0f ? 1.0 : static_cast<double>(x));
     double clampedY = y < 0.0f ? 0.0 : (y > 1.0f ? 1.0 : static_cast<double>(y));
+    if (panelExtension(g_tweak.panelWidth, g_tweak.panelHeight)) clampedY = 2 * clampedY - 1;
     if (clampedX == fx->value && clampedY == fy->value) return false;
     fx->value = clampedX;
     fy->value = clampedY;
@@ -1590,7 +1762,7 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
         if (!fileY.set) fileY = {true, kDamageDefaultY};
     } else if (panel == kPanelMap) {
         fileX = mapFraction("X", 0.8, 0, 1);
-        fileY = mapFraction("Y", 0.05, 0, 1);
+        fileY = mapFraction("Y", 0.05, -1, 1);
     } else if (panel < 0) {
         fileX = readFraction("dash", "X");
         fileY = readFraction("dash", "Y");
@@ -1601,6 +1773,7 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
     if (!fileX.set || !fileY.set) return false;
     x = static_cast<float>(fileX.value);
     y = static_cast<float>(fileY.value);
+    if (panelExtension(g_tweak.panelWidth, g_tweak.panelHeight)) y = (y + 1) * 0.5f;
     return true;
 }
 

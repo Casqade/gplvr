@@ -532,6 +532,10 @@ MenuRow g_rows[] = {
      "Fixed: Pribluda is drawn on a static dashboard\n"
      "Head-locked: Pribluda is drawn in front of your eyes",
      kTabCockpit, pribludaRowOffered},
+    {"Separate widgets", kRowToggleBool, kCommandNone, &g_options.vrHudPlacementMode, nullptr, nullptr,
+     0, 0, 0, "Place each widget in 3D with Pribluda layout.\n"
+              "Low VR render scales can soften text. Turn off for the OpenXR panel.",
+     kTabCockpit, pribludaSetupOffered},
     {"Pribluda layout", kRowAction, kCommandHudTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Enter Pribluda widget layout editing mode", kTabCockpit, pribludaSetupOffered, inSession},
     {"Pribluda position", kRowAction, kCommandPanelTweak, nullptr, nullptr, nullptr, 0, 0, 0,
@@ -1501,6 +1505,7 @@ bool tweakPanelPlacement(const HudPlacement*& placement, int32_t& space, int& te
     if (g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak) {
         int height = kStripCanvasHeight;
         if (sized) {
+            if (extendedHud(texelWidth, texelHeight)) texelHeight /= 2;
             height = kMenuCanvasWidth * texelHeight / texelWidth;
             if (height < 64) height = 64;
             if (height > kMenuPanelHeight) height = kMenuPanelHeight;
@@ -1554,6 +1559,8 @@ bool hudQuadPlacement(Vec3& offset, Quat& turn, float& widthMetres, float& heigh
 
     offset = {right, up, -ahead};
     turn = {cy * sp, sy * cp, -sy * sp, cy * cp};
+    if (extendedHud(texelWidth, texelHeight))
+        offset = add(offset, rotate(turn, {0, hudLift(widthMetres), 0}));
     heightMetres = widthMetres * static_cast<float>(texelHeight) /
                    static_cast<float>(texelWidth);
     return true;
@@ -1606,8 +1613,10 @@ Surface hudPanelSurface() {
     const Quat  quadTurn = {cy * sp, sy * cp, -sy * sp, cy * cp};
 
     const Vec3 offset = rotate(spaceOrientation, {right, up, -ahead});
-    const Vec3 centre = add(spacePosition, offset);
+    Vec3 centre = add(spacePosition, offset);
     const Quat orientation = multiply(spaceOrientation, quadTurn);
+    if (extendedHud(texelWidth, texelHeight))
+        centre = add(centre, rotate(orientation, {0, hudLift(width), 0}));
 
     const float height =
         width * static_cast<float>(texelHeight) / static_cast<float>(texelWidth);
@@ -1652,7 +1661,7 @@ void canvasSizeFor(int& width, int& height) {
         width = kMenuCanvasWidth;
         height = kMenuCanvasWidth * panelHeight / panelWidth;
         if (height < 64) height = 64;
-        if (height > 1024) height = 1024;
+        if (height > kMenuPanelHeight) height = kMenuPanelHeight;
         return;
     }
     width = kStripCanvasWidth;
@@ -2199,6 +2208,7 @@ bool saveSettings() {
     // above without a line here saves silently as nothing, which is the one way this can go
     // quietly wrong -- so they are kept in the same order to make the omission visible.
     writeInt("vrHudMode", g_options.vrHudMode);
+    writeInt("vrHudPlacementMode", g_options.vrHudPlacementMode ? 1 : 0);
     writeInt("mirrorMode", g_options.mirrorMode);
     writeInt("vrVirtualMirror", g_options.vrVirtualMirror ? 1 : 0);
     writeInt("mirrorPlayerCar", g_options.mirrorPlayerCar);
@@ -2782,6 +2792,14 @@ void tweakSummary(Mode mode, char* out, size_t size) {
             const char* suffix = "";
             if (pribludaElementShowMax(element) == 2)
                 suffix = show == 2 ? " (full)" : (show ? " (driving)" : " (off)");
+            if (g_options.vrHudPlacementMode) {
+                auto p = pribludaWidgetPose(element);
+                _snprintf_s(out, size, _TRUNCATE, "%s%s  %+.0f/%+.0f deg  %+.2fm  %.2fx  %s",
+                            pribludaElementName(element), show ? suffix : " (off)",
+                            p.yaw, p.pitch, p.depth, p.scale,
+                            p.space == 1 ? "seat" : p.space == 2 ? "head" : "inherit");
+                break;
+            }
             _snprintf_s(out, size, _TRUNCATE, "Pribluda layout: %s%s",
                         pribludaElementName(element), suffix);
             break;
@@ -2923,6 +2941,8 @@ void enterMode(Mode mode, int hand) {
         case Mode::HudTweak:
             logf("vr menu: HUD layout from the %s hand -- %s",
                  hand == kHandLeft ? "left" : "right",
+                 g_options.vrHudPlacementMode ? "stereo widgets, A/X cycles, stick moves, grip adjusts "
+                                         "distance, trigger adjusts scale" :
                  "trigger picks up, grip drags, stick nudges, stick click resets, menu "
                  "leaves");
             break;
@@ -3892,6 +3912,16 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             add("%s: go back to VR menu", grip);
             break;
         case Mode::HudTweak:
+            if (g_options.vrHudPlacementMode) {
+                add("%s: move widget around you", stick);
+                add("%s + %s: change distance", grip, stick);
+                add("%s + %s: resize widget", trigger, stick);
+                add("%s + %s: inherit / seat / head", grip, controlName(kInputPrimary));
+                add("%s: next widget", controlName(kInputPrimary));
+                add("%s: cycle visibility", controlName(kInputSecondary));
+                add("%s click: reset widget placement", stick);
+                break;
+            }
             add("%s: select the widget under your cursor", trigger);
             add("%s + %s: resize dash, damage table or track map", trigger, stick);
             add("%s (Held): move the selected widget", grip);
@@ -4027,7 +4057,7 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
     if (tweakMode() &&
         tweakPanelPlacement(placed, placedSpace, placedWidth, placedHeight, placedMetres)) {
         const int selected = pribludaElementSelected();
-        for (int element = 0; g_state.mode == Mode::HudTweak &&
+        for (int element = 0; !g_options.vrHudPlacementMode && g_state.mode == Mode::HudTweak &&
                               element < pribludaElementCount();
              ++element) {
             float x = 0.0f;
@@ -4074,7 +4104,7 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
         // Mirror setup and camera position have nothing under them and take the whole canvas.
         float most = g_state.mode == Mode::MirrorTweak || g_state.mode == Mode::CameraTweak
                          ? h
-                         : h * 0.55f;
+                         : h * (extendedHud(placedWidth, placedHeight) ? 0.275f : 0.55f);
         if (readout + hints > most) hints = most - readout;
         if (hints < 0.0f) hints = 0.0f;
         float bandHeight = readout + hints;
@@ -4781,7 +4811,7 @@ void vrMenuPoll() {
     }
 
     state.hoveredElement = -1;
-    if (state.mode == Mode::HudTweak && state.pointerOn) {
+    if (!g_options.vrHudPlacementMode && state.mode == Mode::HudTweak && state.pointerOn) {
         for (int element = 0; element < pribludaElementCount(); ++element) {
             float x = 0.0f;
             float y = 0.0f;
@@ -4797,7 +4827,7 @@ void vrMenuPoll() {
         }
     }
 
-    if (state.mode == Mode::HudTweak) {
+    if (!g_options.vrHudPlacementMode && state.mode == Mode::HudTweak) {
         // The grab, and the only place the drag's frame of reference is decided. The grip
         // closing over the panel captures where the pointer sits inside the selected
         // element; opening it lets go.
@@ -5167,6 +5197,7 @@ bool vrMenuBeam(int& hand, float& length, bool& mark) {
 }
 
 bool vrMenuActive() { return g_state.mode != Mode::Closed; }
+bool vrMenuEditingWidgets() { return g_state.mode == Mode::HudTweak; }
 
 bool vrMenuReplayPanelHit(int hand) {
     if (hand < 0 || hand >= kHands) return false;

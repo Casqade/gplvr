@@ -5,6 +5,7 @@
 #include "Log.h"
 #include "MirrorConfig.h"
 #include "Pribluda.h"
+#include "presenter/SharedPresentation.h"
 
 #include <cmath>
 
@@ -373,6 +374,37 @@ TweakRange hudElementRange(TweakAxis axis, int32_t index) {
     float      x = 0.0f;
     float      y = 0.0f;
 
+    if (g_options.vrHudPlacementMode && axis != TweakAxis::Show) {
+        auto p = pribludaWidgetPose(element);
+        range.exists = true;
+        range.step = 0.01f;
+        if (axis == TweakAxis::X || axis == TweakAxis::Y) {
+            range.maximum = axis == TweakAxis::X ? 170.0f : 100.0f;
+            range.minimum = -range.maximum;
+            range.current = axis == TweakAxis::X ? p.yaw : p.pitch;
+            range.rate = 300 * g_options.vrHudTweakSpeed;
+            range.unit = "deg";
+        } else if (axis == TweakAxis::Size) {
+            range.minimum = 0.25f;
+            range.maximum = 4;
+            range.defaultValue = 1;
+            range.current = p.scale;
+            range.rate = 0.7f;
+            range.unit = "x";
+        } else if (axis == TweakAxis::Depth) {
+            range.minimum = -2;
+            range.maximum = 4;
+            range.current = p.depth;
+            range.rate = 0.5f;
+            range.unit = "m";
+        } else if (axis == TweakAxis::Page) {
+            range.minimum = 0;
+            range.maximum = 2;
+            range.current = static_cast<float>(p.space);
+            range.step = 1;
+        } else range.exists = false;
+        return range;
+    }
     if (axis == TweakAxis::Size) {
         // The damage table's text, when it is the element. Otherwise the dash's width: those two
         // have a size of their own, and everything else is as big as the text pribluda last drew
@@ -423,6 +455,11 @@ TweakRange hudElementRange(TweakAxis axis, int32_t index) {
     range.maximum = 1.0f;
     range.rate = g_options.vrHudTweakSpeed;  // fractions of the panel per second
     range.step = 0.005f;
+    int width, height;
+    if (axis == TweakAxis::Y && pribludaPanelSize(width, height) && extendedHud(width, height)) {
+        range.rate *= 0.5f;
+        range.step *= 0.5f;
+    }
     range.current = axis == TweakAxis::X ? x : y;
     range.unit = "of the panel";
 
@@ -470,6 +507,7 @@ bool applyHudElement(const TweakCommand& command) {
             return true;
         }
         case TweakAction::Reset: {
+            if (g_options.vrHudPlacementMode) return pribludaSetWidgetPose(element, {});
             const bool changed = pribludaElementReset(element);
             if (changed) {
                 logf("tweak: HUD element '%s' back to where gplvr_pribluda.ini puts it",
@@ -479,6 +517,11 @@ bool applyHudElement(const TweakCommand& command) {
             return changed;
         }
         case TweakAction::Toggle: {
+            if (g_options.vrHudPlacementMode && command.axis == TweakAxis::Page) {
+                auto p = pribludaWidgetPose(element);
+                p.space = (p.space + 1) % 3;
+                return pribludaSetWidgetPose(element, p);
+            }
             const int show = pribludaElementShow(element);
             if (show < 0)
                 return refuse("pribluda is not bound yet, so there is nothing to toggle");
@@ -507,6 +550,15 @@ bool applyHudElement(const TweakCommand& command) {
     float value = range.current;
     if (!resolveScalar(command, range, value)) return false;
 
+    if (g_options.vrHudPlacementMode && command.axis != TweakAxis::Show) {
+        auto p = pribludaWidgetPose(element);
+        if (command.axis == TweakAxis::Size) p.scale = value;
+        if (command.axis == TweakAxis::Depth) p.depth = value;
+        if (command.axis == TweakAxis::X) p.yaw = value;
+        if (command.axis == TweakAxis::Y) p.pitch = value;
+        if (command.axis == TweakAxis::Page) p.space = static_cast<int>(value + 0.5f);
+        return pribludaSetWidgetPose(element, p);
+    }
     if (command.axis == TweakAxis::Size)
         return pribludaElementTextSize(element) >= 0.0f
                    ? pribludaElementSetTextSize(element, value)
@@ -878,6 +930,31 @@ const TweakBinding kMirrorBindings[] = {
      "mirrors only)"},
 };
 
+const TweakBinding kWidgetBindings[] = {
+    {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::Primary,
+     TweakInputButton::Squeeze, TweakAxis::Page, TweakAction::Toggle, TweakMode::Absolute, 1,
+     "grip + A/X: inherit, seat or head"},
+    {TweakTarget::HudElement, TweakInputAxis::StickY, TweakInputButton::None,
+     TweakInputButton::Squeeze, TweakAxis::Depth, TweakAction::None, TweakMode::Rate, 1,
+     "grip + stick: distance"},
+    {TweakTarget::HudElement, TweakInputAxis::StickY, TweakInputButton::None,
+     TweakInputButton::Trigger, TweakAxis::Size, TweakAction::None, TweakMode::Rate, 1,
+     "trigger + stick: scale"},
+    {TweakTarget::HudElement, TweakInputAxis::StickX, TweakInputButton::None,
+     TweakInputButton::None, TweakAxis::X, TweakAction::None, TweakMode::Rate, 1, "stick: yaw"},
+    {TweakTarget::HudElement, TweakInputAxis::StickY, TweakInputButton::None,
+     TweakInputButton::None, TweakAxis::Y, TweakAction::None, TweakMode::Rate, 1, "stick: pitch"},
+    {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::StickClick,
+     TweakInputButton::None, TweakAxis::None, TweakAction::Reset, TweakMode::Absolute, 1,
+     "stick click: restore panel placement"},
+    {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::Primary,
+     TweakInputButton::None, TweakAxis::None, TweakAction::SelectNext, TweakMode::Absolute, 1,
+     "A/X: next widget"},
+    {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::Secondary,
+     TweakInputButton::None, TweakAxis::Show, TweakAction::Toggle, TweakMode::Absolute, 1,
+     "B/Y: cycle visibility"},
+};
+
 const TweakBinding kHudElementBindings[] = {
     // Drag first: with the grip held the pointer places the element outright, and the
     // unmodified pointer rows below never fire while it is down.
@@ -1066,6 +1143,10 @@ const TweakBinding* tweakDefaultBindings(TweakTarget target, int32_t& count) {
             count = static_cast<int32_t>(sizeof(kMirrorBindings) / sizeof(kMirrorBindings[0]));
             return kMirrorBindings;
         case TweakTarget::HudElement:
+            if (g_options.vrHudPlacementMode) {
+                count = static_cast<int32_t>(sizeof(kWidgetBindings) / sizeof(kWidgetBindings[0]));
+                return kWidgetBindings;
+            }
             count = static_cast<int32_t>(sizeof(kHudElementBindings) /
                                          sizeof(kHudElementBindings[0]));
             return kHudElementBindings;

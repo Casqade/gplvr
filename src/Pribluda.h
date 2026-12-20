@@ -26,7 +26,8 @@
 // from gplvr.ini (vrHudMode, vrHudHead* and vrHudSeat*). The runtime
 // places the quad itself on every display frame, so it holds still however the game's own
 // frames are paced, and its text is sampled once, straight to the display. Pribluda's own
-// call still draws the monitor.
+// call still draws the monitor. With vrHudPlacementMode, each widget gets an isolated image
+// and the presenter draws these into both eyes before transferring the frame.
 //
 // A LAYOUT OF ITS OWN. pribluda.ini is read once into one config object, so gplvr keeps a
 // copy, refreshed from the live one every frame so hotkeys still reach it, overwrites the
@@ -39,6 +40,14 @@
 // prib_gplHook_telemetryTick in the pribluda.dll IDB.
 
 namespace gplvr {
+
+struct WidgetPose {
+    float yaw = 0, pitch = 0; // degrees right/up from the saved panel position
+    float depth = 0, scale = 1;
+    int space = 0; // inherit, seat, head
+};
+WidgetPose pribludaWidgetPose(int element);
+bool pribludaSetWidgetPose(int element, WidgetPose pose);
 
 // Saved damage display for both render paths, independent of pribluda.dll.
 int pribludaReadDamageShow();
@@ -93,7 +102,8 @@ void pribludaTweakExit(const char* why);
 // disagree about where an element is -- but they must not both be ON at once, which is
 // what pribludaTweakActive is for.
 //
-// Positions are FRACTIONS of the panel, which is what gplvr_pribluda.ini holds.
+// Positions here are fractions of the entire canvas. On the expanded panel
+// the file keeps the original vertical units, so file Y = 2 * canvas Y - 1.
 
 int         pribludaElementCount();
 const char* pribludaElementName(int element);

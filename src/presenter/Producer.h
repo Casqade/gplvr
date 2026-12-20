@@ -92,7 +92,7 @@ bool presenterLatestInputNames(SharedInputNames& names, int32_t& generation);
 // static_asserts against these; a request past them (HUD tweak on a monitor squarer than 16:10,
 // a big dialog) is scaled down whole to fit, and actualWidth/actualHeight say to what.
 inline constexpr int kMenuPanelWidth = 1280;
-inline constexpr int kMenuPanelHeight = 640;
+inline constexpr int kMenuPanelHeight = 1152; // full-height HUD editor at 1024 pixels wide
 
 // Begin makes the menu's texture the GL draw target, cleared transparent, with a viewport of
 // the image's size at GL's origin (making the textures if the prebuild did not); the size
@@ -160,6 +160,8 @@ bool presenterSeatPublished();
 // draw: the image is copied into a shared slot inside the next frame transfer's lock and
 // published after it, so the presenter never copies a panel that is still being drawn.
 bool presenterHudBegin(int aspectWidth, int aspectHeight, int& width, int& height);
+// Snapshot one isolated widget from the HUD framebuffer, in top-down texels.
+void presenterCaptureWidget(int element, int x, int y, int width, int height);
 void presenterHudEnd();
 
 // True when presenterBlitToWindow drew the headset panel over the monitor picture this frame,

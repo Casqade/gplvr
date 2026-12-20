@@ -1946,6 +1946,12 @@ int wmain(int argc, wchar_t** argv) {
                     hudQuad.subImage.imageArrayIndex = 0;
                     hudQuad.pose.orientation = {cy * sp, sy * cp, -sy * sp, cy * cp};
                     hudQuad.pose.position = {panel.right, panel.up, -panel.ahead};
+                    if (extendedHud(panel.textureWidth, panel.textureHeight)) {
+                        float lift = hudLift(panel.width);
+                        hudQuad.pose.position.x += lift * std::sin(yaw) * std::sin(pitch);
+                        hudQuad.pose.position.y += lift * std::cos(pitch);
+                        hudQuad.pose.position.z += lift * std::cos(yaw) * std::sin(pitch);
+                    }
                     hudQuad.size = {panel.width, panel.width *
                                                      static_cast<float>(hud.image.height) /
                                                      static_cast<float>(hud.image.width)};

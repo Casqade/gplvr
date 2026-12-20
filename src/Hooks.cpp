@@ -2751,6 +2751,8 @@ void loadOptions(const char* fileName) {
     GetPrivateProfileStringA("gplvr", "vrGplTextDepth", "2.0", text, sizeof(text), path);
     g_options.vrGplTextDepth = static_cast<float>(atof(text));
     g_options.vrHudMode = GetPrivateProfileIntA("gplvr", "vrHudMode", 1, path);
+    g_options.vrHudPlacementMode = GetPrivateProfileIntA("gplvr", "vrHudPlacementMode", 0, path) != 0;
+    logf("options: vrHudPlacementMode=%d", g_options.vrHudPlacementMode);
     if (g_options.vrHudMode < 0 || g_options.vrHudMode > 2) g_options.vrHudMode = 1;
     g_options.vrGplTextScale = GetPrivateProfileIntA("gplvr", "vrGplTextScale", 2, path);
     if (g_options.vrGplTextScale < 1) g_options.vrGplTextScale = 1;
