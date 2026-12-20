@@ -532,9 +532,10 @@ MenuRow g_rows[] = {
      "Fixed: Pribluda is drawn on a static dashboard\n"
      "Head-locked: Pribluda is drawn in front of your eyes",
      kTabCockpit, pribludaRowOffered},
-    {"Separate widgets", kRowToggleBool, kCommandNone, &g_options.vrHudPlacementMode, nullptr, nullptr,
-     0, 0, 0, "Place each widget in 3D with Pribluda layout.\n"
-              "Low VR render scales can soften text. Turn off for the OpenXR panel.",
+    {"Pribluda placement", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudPlacementMode, nullptr,
+     0, 1, 1, "Flat: one fixed-size panel, sharpest text.\n"
+              "Spherical: widgets are placed around you,\n"
+              "but text gets blurry at low VR render scale.",
      kTabCockpit, pribludaSetupOffered},
     {"Pribluda layout", kRowAction, kCommandHudTweak, nullptr, nullptr, nullptr, 0, 0, 0,
      "Enter Pribluda widget layout editing mode", kTabCockpit, pribludaSetupOffered, inSession},
@@ -1723,6 +1724,8 @@ int rowAt(float u, float v) {
 // carried in the row, because a per-row array of strings would be a second table to keep in
 // step with the first.
 const char* namedValue(const MenuRow& row) {
+    if (row.intValue == &g_options.vrHudPlacementMode)
+        return g_options.vrHudPlacementMode ? "Spherical" : "Flat";
     if (row.intValue == &g_mapOrientation) return g_mapOrientation ? "Heading-up" : "North-up";
     if (row.intValue == &g_mapZoom) {
         if (!g_mapZoom) return "Full";
