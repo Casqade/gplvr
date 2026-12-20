@@ -15,7 +15,16 @@ namespace gplvr {
 namespace {
 
 struct Point { float x, y; };
-struct Car { Point position, forward; bool viewed; };
+struct Standing {
+    int position = 0;
+    int lapsDown = 0;
+    bool retired = false;
+};
+struct Car {
+    Point position, forward;
+    bool viewed, stopped;
+    Standing standing;
+};
 struct Map {
     const float* rows = nullptr;
     int segments = 0;
@@ -50,6 +59,50 @@ bool reject(const char* reason, unsigned at, unsigned value) {
     if (map.failures++ < 8)
         logf("track map: skipped %s (at %08X, value %08X)", reason, at, value);
     return false;
+}
+
+// GPL ranks the entire field at the timing line. Its lap deficit already
+// accounts for drivers who have yet to cross the line after the leader.
+void standings(Standing (&out)[20]) {
+    uintptr_t index = rebase(0x005FCA50);
+    uintptr_t types = rebase(0x005FCBD3);
+    uintptr_t timing = rebase(0x00593150);
+    uintptr_t published = rebase(0x00615AEC);
+    if (!index || !types || !timing || !published || read<uintptr_t>(published) != timing) {
+        reject("session timing object", timing, published ? read<uintptr_t>(published) : 0);
+        return;
+    }
+    int session = read<int>(index);
+    if (session < 0 || session >= 8 || read<short>(types + 8 * session) != 7) return;
+    uintptr_t table = timing + 44 + 222 * session;
+    int stamp = read<int>(table + 210);
+    if (stamp != session) {
+        if (stamp != -1) reject("standings session index", table, stamp);
+        return;
+    }
+    Standing rows[20] = {};
+    int count = 0;
+    for (; count < 20; ++count) {
+        uintptr_t row = table + count * 10;
+        unsigned car = read<unsigned char>(row + 9);
+        if (car == 255) break;
+        if (car >= 20 || rows[car].position) {
+            reject("standings car index", row, car);
+            return;
+        }
+        unsigned flags = read<unsigned>(row + 4);
+        int reason = (flags >> 20) & 63;
+        rows[car] = {count + 1, int(flags & 1023), reason > 0 && reason < 30};
+    }
+    if (!count || read<int>(table + 210) != session || read<int>(index) != session) return;
+    static int lastSession = -1, lastCount = -1, reports = 0;
+    if ((session != lastSession || count != lastCount) && reports < 24) {
+        ++reports;
+        lastSession = session;
+        lastCount = count;
+        logf("track map: race session %d, %d ranked cars at %08X", session, count, unsigned(table));
+    }
+    std::memcpy(out, rows, sizeof(rows));
 }
 
 // gpl_trackSegmentsBuild and gpl_trackToWorld. A straight stores its start and
@@ -146,6 +199,44 @@ void disc(const GlFunctions& gl, Point p, float radius) {
     }
     gl.end();
 }
+
+// Three by five pixel digits scale with the map and stay upright as it rotates.
+void drawRank(const GlFunctions& gl, Point p, int rank, float dot) {
+    static constexpr unsigned char digits[10][5] = {
+        {7,5,5,5,7}, {2,6,2,2,7}, {7,1,7,4,7}, {7,1,7,1,7}, {5,5,7,1,1},
+        {7,4,7,1,7}, {7,4,7,5,7}, {7,1,2,2,2}, {7,5,7,5,7}, {7,5,7,1,7}
+    };
+    int count = rank >= 10 ? 2 : 1;
+    float left = p.x - (count * 2 - 0.5f) * dot;
+    gl.color4f(0.04f, 0.04f, 0.04f, 1);
+    gl.begin(GL_QUADS);
+    for (int i = 0; i < count; ++i) {
+        int digit = i + 1 == count ? rank % 10 : rank / 10;
+        for (int row = 0; row < 5; ++row) {
+            for (int col = 0; col < 3; ++col) {
+                if (!(digits[digit][row] & (4 >> col))) continue;
+                float x = left + (4 * i + col) * dot, y = p.y + (row - 2.5f) * dot;
+                gl.vertex2f(x, y);
+                gl.vertex2f(x + dot, y);
+                gl.vertex2f(x + dot, y + dot);
+                gl.vertex2f(x, y + dot);
+            }
+        }
+    }
+    gl.end();
+}
+
+void marker(const GlFunctions& gl, Point p, Point direction, float radius, float tip) {
+    if (direction.x || direction.y) {
+        float dx = direction.x * radius, dy = direction.y * radius;
+        gl.begin(GL_TRIANGLES);
+        gl.vertex2f(p.x + direction.x * tip, p.y + direction.y * tip);
+        gl.vertex2f(p.x - dy, p.y + dx);
+        gl.vertex2f(p.x + dy, p.y - dx);
+        gl.end();
+    }
+    disc(gl, p, radius);
+}
 }  // namespace
 
 void trackMapSample(const SceneParams* scene) {
@@ -184,6 +275,8 @@ void trackMapSample(const SceneParams* scene) {
     // The viewed car is separate at p[86]. Only accept exact render-record
     // addresses with the matching back-pointer written by gpl_carLatchRenderRecord.
     bool seen[20] = {};
+    Standing ranks[20] = {};
+    if (live) standings(ranks);
     map.count = 0;
     for (int i = -1; i < n; ++i) {
         uintptr_t record = read<uintptr_t>(i < 0 ? base + 86 * 4 : list + i * 4);
@@ -194,11 +287,22 @@ void trackMapSample(const SceneParams* scene) {
         if (!(std::fabs(p.x - map.centre.x) < map.extent &&
               std::fabs(p.y - map.centre.y) < map.extent)) continue;
         seen[offset / 1544] = true;
-        Car car = {p, {read<float>(record + 56), read<float>(record + 68)}, i < 0};
+        float speed = read<float>(record - 4);  // car + 0x4F8, metres per second
+        Car car = {p, {read<float>(record + 56), read<float>(record + 68)}, i < 0,
+                   live && speed >= 0 && speed < 0.5f, ranks[offset / 1544]};
         if (car.viewed) updateHeading(record, car);
         map.cars[map.count++] = car;
     }
     if (!map.count || !map.cars[0].viewed) map.viewedRecord = 0;
+    static int lastRank = -1, lastGap = -1, rankReports = 0;
+    Standing viewed = map.count && map.cars[0].viewed ? map.cars[0].standing : Standing{};
+    if ((lastRank != viewed.position || lastGap != viewed.lapsDown) && rankReports < 40) {
+        ++rankReports;
+        lastRank = viewed.position;
+        lastGap = viewed.lapsDown;
+        logf("track map: viewed race position %d (0 unavailable), %d laps down",
+             lastRank, lastGap);
+    }
     map.ready = true;
     if (map.lastCount != map.count && map.reports < 40) {
         ++map.reports;
@@ -270,28 +374,36 @@ void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, in
         }
         gl.end();
     }
-    gl.color4f(0.2f, 0.75f, 1, 1);
+    gl.color4f(0.1f, 0.9f, 1, 1);
     disc(gl, pixel(map.path[0]), 3 * unit);
+    Standing reference = map.count && map.cars[0].viewed ? map.cars[0].standing : Standing{};
     for (int i = map.count - 1; i >= 0; --i) {
         Car car = map.cars[i];
         Point p = pixel(car.position);
+        bool label = g_mapPositions && car.standing.position;
+        float radius = (label ? 6.0f : car.viewed ? 4.6f : 3.0f) * unit;
+        float tip = radius + (car.viewed ? 6 : 5) * unit;
+        float margin = tip + 2 * unit;
+        if (p.x < x - margin || p.x > x + side + margin ||
+            p.y < y - margin || p.y > y + side + margin) continue;
+        Point f = car.forward, direction = {};
+        float length = std::sqrt(f.x * f.x + f.y * f.y);
+        if (heading && car.viewed) direction = {0, -1};
+        else if (length > 0.05f && length < 1.1f)
+            direction = {(f.x * up.y - f.y * up.x) / length,
+                         -(f.x * up.x + f.y * up.y) / length};
         gl.color4f(0.04f, 0.04f, 0.04f, 1);
-        disc(gl, p, (car.viewed ? 6 : 4) * unit);
-        if (!car.viewed) {
-            gl.color4f(1, 0.52f, 0.12f, 1);
-            disc(gl, p, 3 * unit);
-            continue;
-        }
-        gl.color4f(0.15f, 1, 0.45f, 1);
-        disc(gl, p, 4.6f * unit);
-        float dx = car.forward.x * unit, dy = -car.forward.y * unit;
-        if (heading) { dx = 0; dy = -unit; }
-        if (!(dx * dx + dy * dy <= 1.01f * unit * unit)) continue;
-        gl.begin(GL_TRIANGLES);
-        gl.vertex2f(p.x + 10 * dx, p.y + 10 * dy);
-        gl.vertex2f(p.x - 4 * dy, p.y + 4 * dx);
-        gl.vertex2f(p.x + 4 * dy, p.y - 4 * dx);
-        gl.end();
+        marker(gl, p, direction, radius + unit, tip + 2 * unit);
+        bool ranked = reference.position && car.standing.position;
+        if (car.viewed) gl.color4f(0.15f, 1, 0.45f, 1);
+        else if (car.stopped || car.standing.retired) gl.color4f(0.7f, 0.7f, 0.7f, 1);
+        else if (ranked && car.standing.lapsDown > reference.lapsDown)
+            gl.color4f(0.25f, 0.55f, 1, 1);
+        else if (ranked && car.standing.lapsDown < reference.lapsDown)
+            gl.color4f(1, 0.25f, 0.23f, 1);
+        else gl.color4f(1, 0.52f, 0.12f, 1);
+        marker(gl, p, direction, radius, tip);
+        if (label) drawRank(gl, p, car.standing.position, 1.2f * unit);
     }
     gl.matrixMode(GL_PROJECTION);
     gl.loadIdentity();

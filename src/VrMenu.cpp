@@ -547,6 +547,9 @@ MenuRow g_rows[] = {
     {"Map zoom", kRowNamedInt, kCommandNone, nullptr, &g_mapZoom, nullptr,
      0, kMapMaxZoomMetres, 100, "Vertical distance in 100 m steps.\nMove left to zero for the full circuit.",
      kTabCockpit, pribludaSetupOffered},
+    {"Map race positions", kRowToggleBool, kCommandNone, &g_mapPositions, nullptr, nullptr,
+     0, 0, 0, "Show position numbers inside map markers in live races.\nGPL's timing updates can lag an overtake.",
+     kTabCockpit, pribludaSetupOffered},
     {"Pribluda bg opacity", kRowSliderFloat, kCommandNone, nullptr, nullptr,
      &g_options.vrHudBackdropOpacity, 0.0f, 1.0f, 0.05f, "Pribluda text background opacity",
      kTabCockpit, pribludaRowOffered},
@@ -1963,7 +1966,7 @@ void resetRow(int row) {
 
     if (item.boolValue) {
         bool value = false;
-        if (defaultOf(item.boolValue, value)) setRowBool(item, value);
+        if (item.boolValue == &g_mapPositions || defaultOf(item.boolValue, value)) setRowBool(item, value);
     } else if (item.kind == kRowKey && item.intValue) {
         // A button's default is none. The default key may be another hotkey's by now, which
         // then gives it up.

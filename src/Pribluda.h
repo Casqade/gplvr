@@ -54,6 +54,7 @@ int pribludaReadDamageShow();
 bool pribludaMapEnabled();
 extern int g_mapOrientation;
 extern int g_mapZoom;
+extern bool g_mapPositions;
 constexpr int kMapMaxZoomMetres = 5000;
 bool pribludaSaveMapView();
 void pribludaMapBox(int width, int height, int& x, int& y, int& side);

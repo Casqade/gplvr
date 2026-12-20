@@ -22,7 +22,9 @@
 namespace gplvr {
 int g_mapOrientation = 1;
 int g_mapZoom = 0;
+bool g_mapPositions = false;
 namespace {
+bool savedMapPositions = false;
 int savedMapOrientation = 1;
 int savedMapZoom = 0;
 
@@ -182,7 +184,7 @@ constexpr const char* kDefaultLayout =
     "\r\n[gplvr_map]\r\n"
     "; X/Y position, size 1 = 30% of the shorter side.\r\n"
     "; orientation: 0 north-up, 1 heading-up. zoom: 0 full circuit, 1-5000 vertical metres.\r\n"
-    "orientation = 1\r\nzoom = 0\r\n"
+    "orientation = 1\r\nzoom = 0\r\npositions = 0\r\n"
     "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n";
 
 // gplvr's own widget on the panel, the damage table (DamageOverlay.h). It is not pribluda's, so it
@@ -428,6 +430,7 @@ Fraction mapFraction(const char* key, double fallback, double low, double high) 
 }
 
 void loadMap() {
+    savedMapPositions = g_mapPositions = readInt("gplvr_map", "positions") == 1;
     savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientation") != 0;
     savedMapZoom = g_mapZoom = static_cast<int>(mapFraction("zoom", 0, 0, kMapMaxZoomMetres).value);
     g_layout.circuit.show = readInt("gplvr_map", "show") != 0;
@@ -1534,18 +1537,21 @@ void drawOwnWidgets(const GlFunctions& gl, int width, int height) {
 }  // namespace
 
 bool pribludaSaveMapView() {
-    if (savedMapOrientation == g_mapOrientation && savedMapZoom == g_mapZoom) return true;
+    if (savedMapOrientation == g_mapOrientation && savedMapZoom == g_mapZoom &&
+        savedMapPositions == g_mapPositions) return true;
     int written = 0, failed = 0;
     DWORD error = 0;
     char text[32];
     _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", g_mapZoom);
     writeValue("gplvr_map", "zoom", text, written, failed, error);
     writeValue("gplvr_map", "orientation", g_mapOrientation ? " 1" : " 0", written, failed, error);
+    writeValue("gplvr_map", "positions", g_mapPositions ? " 1" : " 0", written, failed, error);
     if (failed) {
         logf("track map: could not save view to %s (error %lu)", g_layoutPath, error);
         return false;
     }
     savedMapOrientation = g_mapOrientation;
+    savedMapPositions = g_mapPositions;
     savedMapZoom = g_mapZoom;
     return true;
 }
