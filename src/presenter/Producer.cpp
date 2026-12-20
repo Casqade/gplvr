@@ -1387,9 +1387,10 @@ void drawStereoWidgets(State& state) {
             for (int eye = 0; eye < 2; ++eye)
                 if (drawPanelInEye(state, picture, eye, seat, corners, 1, 1, rect[eye])) ++drawn;
         }
-        if (i == selected) {
+        if (i == selected || i == vrMenuHoveredWidget()) {
             gl.disable(GL_TEXTURE_2D);
-            gl.color4f(1, image.ready ? 0.85f : 0.2f, 0.15f, 1);
+            if (i == selected) gl.color4f(1, image.ready ? 0.85f : 0.2f, 0.15f, 1);
+            else gl.color4f(0.55f, 0.85f, 1, 1);
             for (int eye = 0; eye < 2; ++eye)
                 drawPanelInEye(state, picture, eye, seat, corners, 1, 1, rect[eye], true);
         }
@@ -2517,6 +2518,14 @@ bool presenterHudBegin(int aspectWidth, int aspectHeight, int& width, int& heigh
     width = state.hudWidth;
     height = state.hudHeight;
     return true;
+}
+
+bool presenterWidgetCorners(int element, bool& seat, float corners[4][3]) {
+    auto& s = g_state;
+    if (!s.separateHud || !s.block || !s.hudWidth || !s.hudHeight || !hudLayer() ||
+        !pribludaPanelLive() || element < 0 || element >= 16 ||
+        (!s.widgets[element].ready && element != pribludaElementSelected())) return false;
+    return widgetCorners(s, element, seat, corners);
 }
 
 void presenterCaptureWidget(int element, int x, int y, int width, int height) {

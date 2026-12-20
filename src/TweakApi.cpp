@@ -916,6 +916,12 @@ const TweakBinding kMirrorBindings[] = {
 };
 
 const TweakBinding kWidgetBindings[] = {
+    {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::Trigger,
+     TweakInputButton::None, TweakAxis::None, TweakAction::Select, TweakMode::Absolute, 1,
+     "trigger: select the pointed widget"},
+    {TweakTarget::HudElement, TweakInputAxis::StickX, TweakInputButton::None,
+     TweakInputButton::Squeeze, TweakAxis::None, TweakAction::None, TweakMode::Rate, 0,
+     "grip held: ignore sideways stick movement"},
     {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::Primary,
      TweakInputButton::Squeeze, TweakAxis::Page, TweakAction::Toggle, TweakMode::Absolute, 1,
      "grip + A/X: inherit, seat or head"},

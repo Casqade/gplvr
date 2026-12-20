@@ -1114,6 +1114,9 @@ struct State {
     // In HUD tweak mode, which element's box the ray is inside, or -1. The Select binding
     // takes it, and the draw outlines it.
     int hoveredElement = -1;
+    float widgetReach = 0;
+    int grabbedWidget = -1;
+    float grabRadius = 0;
 
     // Sliders and choices are dragged: the press latches the row and the hold keeps
     // applying, so a value follows the pointer instead of stepping once per press.
@@ -2872,6 +2875,9 @@ void enterMode(Mode mode, int hand) {
     g_state.pressed = -1;
     g_state.draggingSlider = false;
     g_state.grabbed = false;
+    g_state.grabbedWidget = -1;
+    g_state.hoveredElement = -1;
+    g_state.widgetReach = 0;
     g_state.grabDragging = false;
     g_state.lastLoggedRefusal = -1;
     // The strip and the panel are different sizes and hang at different heights, so the
@@ -2941,8 +2947,8 @@ void enterMode(Mode mode, int hand) {
         case Mode::HudTweak:
             logf("vr menu: HUD layout from the %s hand -- %s",
                  hand == kHandLeft ? "left" : "right",
-                 g_options.vrHudPlacementMode ? "stereo widgets, A/X cycles, stick moves, grip adjusts "
-                                         "distance, trigger adjusts scale" :
+                 g_options.vrHudPlacementMode ? "stereo widgets, trigger selects, grip drags, "
+                                         "grip + stick adjusts distance, trigger + stick scales" :
                  "trigger picks up, grip drags, stick nudges, stick click resets, menu "
                  "leaves");
             break;
@@ -3913,6 +3919,8 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             break;
         case Mode::HudTweak:
             if (g_options.vrHudPlacementMode) {
+                add("%s: select pointed widget", trigger);
+                add("Hold %s: drag selected widget", grip);
                 add("%s: move widget around you", stick);
                 add("%s + %s: change distance", grip, stick);
                 add("%s + %s: resize widget", trigger, stick);
@@ -4542,6 +4550,105 @@ void buildCanvasSignature(char* out, size_t size, int width, int height) {
     }
 }
 
+// Widget corners are in either seat or head coordinates. Both rays use metres,
+// so hits in the two spaces can be compared directly.
+void pollWidgetPointer(const VrHandInput& hand) {
+    auto& s = g_state;
+    s.hoveredElement = -1;
+    s.widgetReach = 0;
+    int selected = pribludaElementSelected();
+    if (!hand.squeezeHeld.down || hand.stickY != 0 || hand.primary.pressed ||
+        hand.stick.pressed || selected != s.grabbedWidget)
+        s.grabbedWidget = -1;
+    if (!hand.present || pribludaTweakActive()) {
+        s.grabbedWidget = -1;
+        return;
+    }
+
+    SharedPose seatAim{}, head{};
+    SharedView views[2]{};
+    bool haveSeat = poseInSeat(hand.aimPose, seatAim);
+    bool haveHead = presenterLatestViews(views, head);
+    Vec3 headOrigin{}, headDirection{};
+    if (haveHead) {
+        auto inverse = conjugate(quatOf(head));
+        headOrigin = rotate(inverse, sub(positionOf(hand.aimPose), positionOf(head)));
+        headDirection = rotate(inverse, rotate(quatOf(hand.aimPose), {0, 0, -1}));
+    }
+
+    Vec3 origin{}, direction{}, centre{};
+    bool canDrag = false;
+    for (int i = 0; i < pribludaElementCount(); ++i) {
+        float corners[4][3];
+        bool seat = false;
+        if (!pribludaElementUsable(i) || !presenterWidgetCorners(i, seat, corners) ||
+            !(seat ? haveSeat : haveHead)) continue;
+        Vec3 o = seat ? positionOf(seatAim) : headOrigin;
+        Vec3 d = seat ? rotate(quatOf(seatAim), {0, 0, -1}) : headDirection;
+        auto corner = [&](int j) {
+            return Vec3{corners[j][0], corners[j][1], corners[j][2]};
+        };
+        Vec3 c = scale(add(corner(0), corner(2)), 0.5f);
+        if (i == selected) {
+            origin = o;
+            direction = d;
+            centre = c;
+            canDrag = true;
+        }
+        Vec3 right = sub(corner(1), corner(0));
+        Vec3 up = sub(corner(3), corner(0));
+        Vec3 normal = normalise(cross(right, up));
+        float facing = dot(d, normal);
+        if (facing >= -0.0001f) continue;
+        float t = dot(sub(c, o), normal) / facing;
+        if (t <= 0 || (s.widgetReach > 0 && t > s.widgetReach)) continue;
+        Vec3 delta = sub(add(o, scale(d, t)), c);
+        if (std::fabs(dot(delta, right)) > 0.5f * dot(right, right) ||
+            std::fabs(dot(delta, up)) > 0.5f * dot(up, up)) continue;
+        s.widgetReach = t;
+        s.hoveredElement = i;
+    }
+    if (s.hoveredElement >= 0) ++s.rayHits;
+    else ++s.rayMisses;
+    if (!canDrag) return;
+
+    // Follow the ray on a sphere through the grab point. Angular offsets let
+    // the hand start away from the centre and travel beyond the original quad.
+    bool start = hand.squeezeHeld.pressed && hand.stickY == 0 && !hand.primary.down;
+    if (start) {
+        Vec3 anchor = s.hoveredElement == selected
+                          ? add(origin, scale(direction, s.widgetReach)) : centre;
+        s.grabRadius = std::sqrt(dot(anchor, anchor));
+        s.grabbedWidget = -1;
+    } else if (s.grabbedWidget < 0) return;
+    float b = dot(origin, direction);
+    float disc = b * b + s.grabRadius * s.grabRadius - dot(origin, origin);
+    if (disc <= 0) return;
+    float t = std::sqrt(disc) - b;
+    if (t <= 0) return;
+    Vec3 point = add(origin, scale(direction, t));
+    float yaw = std::atan2(point.x, -point.z);
+    float pitch = std::atan2(point.y, std::sqrt(point.x * point.x + point.z * point.z));
+    auto pose = pribludaWidgetPose(selected);
+    if (start) {
+        s.grabbedWidget = selected;
+        s.grabDragging = false;
+        s.grabStartU = yaw;
+        s.grabStartV = pitch;
+        s.grabOffsetU = pose.yaw;
+        s.grabOffsetV = pose.pitch;
+        s.smoothValid = false;
+    }
+    float dx, dy;
+    smoothPointer(std::remainder(yaw - s.grabStartU, 6.2831853f), pitch - s.grabStartV, dx, dy);
+    if (!s.grabDragging && dx * dx + dy * dy < kGrabSlop * kGrabSlop) return;
+    s.grabDragging = true;
+    s.widgetReach = t;
+    pose.yaw = s.grabOffsetU + dx * 57.29578f;
+    pose.pitch = s.grabOffsetV + dy * 57.29578f;
+    if (pribludaSetWidgetPose(selected, pose)) s.gripConsumed[s.hand] = true;
+}
+
 }  // namespace
 
 void vrMenuPoll() {
@@ -4762,6 +4869,13 @@ void vrMenuPoll() {
         return;
     }
 
+    if (state.mode == Mode::HudTweak && g_options.vrHudPlacementMode) {
+        state.pointerOn = false;
+        pollWidgetPointer(hand);
+        applyBindings(state.mode, hand, seconds);
+        return;
+    }
+
     // Where the ray meets the surface. A tweak mode still needs it: the HUD drag is an
     // absolute pointer command, and the strip's readout wants to know whether the driver
     // is looking at it.
@@ -4811,7 +4925,7 @@ void vrMenuPoll() {
     }
 
     state.hoveredElement = -1;
-    if (!g_options.vrHudPlacementMode && state.mode == Mode::HudTweak && state.pointerOn) {
+    if (state.mode == Mode::HudTweak && state.pointerOn) {
         for (int element = 0; element < pribludaElementCount(); ++element) {
             float x = 0.0f;
             float y = 0.0f;
@@ -4827,7 +4941,7 @@ void vrMenuPoll() {
         }
     }
 
-    if (!g_options.vrHudPlacementMode && state.mode == Mode::HudTweak) {
+    if (state.mode == Mode::HudTweak) {
         // The grab, and the only place the drag's frame of reference is decided. The grip
         // closing over the panel captures where the pointer sits inside the selected
         // element; opening it lets go.
@@ -5180,6 +5294,12 @@ bool vrMenuBeam(int& hand, float& length, bool& mark) {
     // pointing at nothing rather than as the beam vanishing.
     hand = rayHand();
     if (hand < 0) return false;
+    if (state.mode == Mode::HudTweak && g_options.vrHudPlacementMode) {
+        mark = state.widgetReach > 0;
+        length = mark ? state.widgetReach : kRayMissLength;
+        ++state.rayDraws;
+        return true;
+    }
     SharedPose aim = {};
     if (!poseInSeat(vrInputHand(hand).aimPose, aim)) return false;
     bool    replay = state.mode == Mode::Closed;
@@ -5198,6 +5318,7 @@ bool vrMenuBeam(int& hand, float& length, bool& mark) {
 
 bool vrMenuActive() { return g_state.mode != Mode::Closed; }
 bool vrMenuEditingWidgets() { return g_state.mode == Mode::HudTweak; }
+int vrMenuHoveredWidget() { return vrMenuEditingWidgets() ? g_state.hoveredElement : -1; }
 
 bool vrMenuReplayPanelHit(int hand) {
     if (hand < 0 || hand >= kHands) return false;

@@ -162,6 +162,7 @@ bool presenterSeatPublished();
 bool presenterHudBegin(int aspectWidth, int aspectHeight, int& width, int& height);
 // Snapshot one isolated widget from the HUD framebuffer, in top-down texels.
 void presenterCaptureWidget(int element, int x, int y, int width, int height);
+bool presenterWidgetCorners(int element, bool& seat, float corners[4][3]);
 void presenterDrawHudWidget(int element, int x, int y, int width, int height);
 void presenterHudEnd();
 
