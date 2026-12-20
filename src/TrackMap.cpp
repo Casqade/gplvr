@@ -3,6 +3,7 @@
 #include "DataRebase.h"
 #include "GlInterop.h"
 #include "Log.h"
+#include "Pe.h"
 #include "Pribluda.h"
 #include "SegmentSearch.h"
 #include "Stereo.h"
@@ -17,14 +18,25 @@ namespace {
 struct Point { float x, y; };
 struct Standing {
     int position = 0;
-    int lapsDown = 0;
+    int laps = -1;
     bool retired = false;
 };
 struct Car {
     Point position, forward;
     bool viewed, stopped;
     Standing standing;
+    float distance, lateral;
+    uintptr_t body;
 };
+struct Hazard {
+    Point point;
+    bool incident;
+};
+struct Motion {
+    bool valid = false, spin = false, wrongWay = false;
+    float along = 0;
+};
+constexpr int kPosts = 127;
 struct Map {
     const float* rows = nullptr;
     int segments = 0;
@@ -39,6 +51,9 @@ struct Map {
     std::chrono::steady_clock::time_point headingTime{};
     Car cars[20];
     int count = 0;
+    float length = 0;
+    Hazard hazards[kPosts + 20];
+    int hazardsCount = 0;
     bool ready = false;
     bool sampled = false;
     int builds = 0;
@@ -61,8 +76,39 @@ bool reject(const char* reason, unsigned at, unsigned value) {
     return false;
 }
 
-// GPL ranks the entire field at the timing line. Its lap deficit already
-// accounts for drivers who have yet to cross the line after the leader.
+// gplc67's session accessor (458220) selects one of four timing blocks.
+// Check the dimensions and embedded array pointers set by 402D40 / 45B070.
+void readLaps(uintptr_t timing, int session, Standing (&out)[20]) {
+    if (session >= 4) {
+        reject("lap timing session", timing, session);
+        return;
+    }
+    uintptr_t block = timing + 2052 + 11128 * session;
+    uintptr_t stamps = block + 56;
+    uintptr_t counters = read<uintptr_t>(block + 16);
+    if (read<int>(block) != 20 || read<int>(block + 4) != 128 ||
+        read<int>(block + 8) != 7 || read<uintptr_t>(block + 12) != stamps ||
+        counters != stamps + 20 * 128 * 4 || read<uintptr_t>(block + 20) != counters + 320) {
+        reject("lap timing block", block, counters);
+        return;
+    }
+    for (int i = 0; i < 20; ++i) {
+        int laps = read<int>(counters + 16 * i);
+        if (laps >= 0 && laps < 128) out[i].laps = laps;
+    }
+}
+
+// Round the signed race distance to the nearest lap. Two nearby cars
+// straddling the line have opposite lap and distance deltas that cancel.
+int relativeLaps(const Car& car, const Car& viewed) {
+    if (!viewed.viewed || viewed.standing.laps < 0 || car.standing.laps < 0 ||
+        !(map.length > 100 && map.length < 200000 &&
+          car.distance >= 0 && car.distance <= map.length &&
+          viewed.distance >= 0 && viewed.distance <= map.length)) return 0;
+    return static_cast<int>(std::round(car.standing.laps - viewed.standing.laps +
+                                      (car.distance - viewed.distance) / map.length));
+}
+
 void standings(Standing (&out)[20]) {
     uintptr_t index = rebase(0x005FCA50);
     uintptr_t types = rebase(0x005FCBD3);
@@ -74,6 +120,11 @@ void standings(Standing (&out)[20]) {
     }
     int session = read<int>(index);
     if (session < 0 || session >= 8 || read<short>(types + 8 * session) != 7) return;
+    readLaps(timing, session, out);
+    if (read<int>(index) != session) {
+        for (auto& row : out) row.laps = -1;
+        return;
+    }
     uintptr_t table = timing + 44 + 222 * session;
     int stamp = read<int>(table + 210);
     if (stamp != session) {
@@ -92,7 +143,7 @@ void standings(Standing (&out)[20]) {
         }
         unsigned flags = read<unsigned>(row + 4);
         int reason = (flags >> 20) & 63;
-        rows[car] = {count + 1, int(flags & 1023), reason > 0 && reason < 30};
+        rows[car] = {count + 1, out[car].laps, reason > 0 && reason < 30};
     }
     if (!count || read<int>(table + 210) != session || read<int>(index) != session) return;
     static int lastSession = -1, lastCount = -1, reports = 0;
@@ -158,11 +209,172 @@ bool build(const float* rows, int count) {
     map.rows = rows;
     map.segments = count;
     map.lastStart = rows[(count - 1) * kSegmentRowWords + 1];
+    auto last = rows + (count - 1) * kSegmentRowWords;
+    map.length = last[3] > 0 ? map.lastStart + last[4] / last[3] : 0;
     map.lastCount = -1;
     if (map.builds++ < 32)
         logf("track map: %d segments, %d points, %.1f x %.1f m", count, map.points,
              high.x - low.x, high.y - low.y);
     return true;
+}
+
+bool writableSpan(uintptr_t address, size_t size) {
+    static ModuleImage image;
+    if (!image.base && !getModuleImage(GetModuleHandleA(nullptr), image)) return false;
+    for (auto& section : image.sections) {
+        uintptr_t end = reinterpret_cast<uintptr_t>(section.end);
+        if (section.writable && address >= reinterpret_cast<uintptr_t>(section.begin) &&
+            address < end && size <= end - address) return true;
+    }
+    return false;
+}
+
+// Match GPL's pit rectangles, including a lane that spans the timing line.
+bool inPits(const Car& car, uintptr_t pits, int count) {
+    for (int i = 0; i < count; ++i) {
+        uintptr_t r = pits + 19 + 471 * i;
+        float start = read<float>(r), end = read<float>(r + 4);
+        bool inside = read<unsigned char>(r - 1) == 1
+            ? car.distance > start || car.distance < end
+            : car.distance > start && car.distance < end;
+        if (inside && car.lateral > read<float>(r + 8) && car.lateral < read<float>(r + 12))
+            return true;
+    }
+    return false;
+}
+
+// Evaluate the same centreline as build(), at an exact distance along the lap.
+bool trackPoint(float distance, Point& p, Point& tangent) {
+    int segment = segmentForDlong(distance);
+    if (segment < 0 || segment >= map.segments) return false;
+    auto r = map.rows + segment * kSegmentRowWords;
+    float t = (distance - r[1]) * r[3] / r[4];
+    if (!(t >= 0 && t <= 1)) return false;
+    if (read<int>(reinterpret_cast<uintptr_t>(r)) == 1) {
+        tangent = {r[14], -r[13]};
+        p = {r[9] + tangent.x * r[2] * t, r[10] + tangent.y * r[2] * t};
+    } else {
+        float c = std::cos(r[16] * t), s = std::sin(r[16] * t);
+        float x = c * r[11] - s * r[12], y = s * r[11] + c * r[12];
+        p = {r[9] + r[13] * x, r[10] + r[13] * y};
+        tangent = r[16] * r[13] < 0 ? Point{y, -x} : Point{-y, x};
+    }
+    return true;
+}
+
+Motion carMotion(const Car& car) {
+    if (!writableSpan(car.body, 76)) {
+        reject("live car body", car.body, 76);
+        return {};
+    }
+    float along = read<float>(car.body + 68), across = read<float>(car.body + 72);
+    float gap = std::fabs(read<float>(car.body + 60) - car.distance);
+    if (!(std::fabs(along) < 200 && std::fabs(across) < 200 &&
+          (gap < 30 || std::fabs(gap - map.length) < 30))) return {};
+    Point p, tangent;
+    bool spin = false;
+    float facingLength = car.forward.x * car.forward.x + car.forward.y * car.forward.y;
+    if (facingLength > 0.5f && facingLength < 1.1f &&
+        std::fabs(across) > 6 && std::fabs(across) > std::fabs(along) &&
+        trackPoint(car.distance, p, tangent)) {
+        float facing = car.forward.x * tangent.x + car.forward.y * tangent.y;
+        spin = std::fabs(facing) < 0.5f;
+    }
+    return {true, spin, along < -4.47f, along};
+}
+
+// The client publishes 127 pointers to consecutive 69-byte marshal objects.
+// The scene's packed copy has room for only the first 55 flag words.
+void sampleHazards() {
+    uintptr_t published = rebase(0x00615B04);
+    uintptr_t posts = published ? read<uintptr_t>(published) : 0;
+    uintptr_t pits = rebase(0x006C6C20);
+    int lanes = pits ? read<int>(pits) : -1;
+    if (!(map.length > 100 && map.length < 200000) || lanes < 0 || lanes > 32 ||
+        !writableSpan(posts, kPosts * 4)) {
+        reject("marshal table or pit count", posts, lanes);
+        return;
+    }
+    uintptr_t first = read<uintptr_t>(posts);
+    if (!writableSpan(first, kPosts * 69)) {
+        reject("marshal client records", first, posts);
+        return;
+    }
+    Motion motion[20] = {};
+    int independent = 0;
+    for (int i = 0; i < map.count; ++i) {
+        auto& car = map.cars[i];
+        if (!(car.distance >= 0 && car.distance <= map.length) || inPits(car, pits, lanes)) continue;
+        motion[i] = carMotion(car);
+        if (!car.viewed && (motion[i].spin || motion[i].wrongWay))
+            map.hazards[independent++] = {car.position, true};
+    }
+    int used = independent, active = 0, red = 0, white = 0, fallback = 0;
+    for (int i = 0; i < kPosts; ++i) {
+        uintptr_t post = read<uintptr_t>(posts + i * 4);
+        if (post != first + 69 * i || read<int>(post + 36) != i) {
+            reject("marshal slot", post, i);
+            return;
+        }
+        if (read<int>(post + 40) != 2) continue;
+        ++active;
+        unsigned flags = read<unsigned short>(post + 44);
+        bool incident = (flags & 0x108) != 0;
+        if (!incident && !(flags & 2)) continue;
+        if (incident) ++red;
+        else ++white;
+        float start = read<float>(post + 46), end = read<float>(post + 50);
+        if (!(start >= 0 && start <= map.length && end >= 0 && end <= map.length)) {
+            reject("marshal bounds", post, i);
+            continue;
+        }
+        int best = -1;
+        float slowest = 1e6f, second = 1e6f;
+        bool alreadyMarked = false;
+        for (int j = 0; j < map.count; ++j) {
+            auto& car = map.cars[j];
+            float d = car.distance;
+            if (!motion[j].valid || !(start < end ? d > start && d <= end : d > start || d <= end))
+                continue;
+            if (motion[j].wrongWay || motion[j].spin) {
+                alreadyMarked = true;
+                continue;
+            }
+            float speed = motion[j].along;
+            if (incident ? speed >= 4.47f : speed < 4.47f) continue;
+            if (speed < slowest) {
+                second = slowest;
+                slowest = speed;
+                best = j;
+            } else if (speed < second) second = speed;
+        }
+        if (incident && alreadyMarked) continue;
+        // A flag identifies a section. Avoid assigning it to one of several
+        // similarly slow cars, or to a fast car left there after a hazard moved.
+        if (best >= 0 && second - slowest > 3 && (incident || slowest < 25)) {
+            if (!map.cars[best].viewed) map.hazards[used++] = {map.cars[best].position, incident};
+        } else {
+            float middle = (start + end + (end <= start ? map.length : 0)) * 0.5f;
+            if (middle >= map.length) middle -= map.length;
+            Point p, tangent;
+            if (trackPoint(middle, p, tangent)) {
+                map.hazards[used++] = {p, incident};
+                ++fallback;
+            }
+        }
+    }
+    map.hazardsCount = used;
+    static int64_t last = -1;
+    static int reports = 0;
+    int64_t state = active | (red << 7) | (white << 14) | (independent << 21) |
+                    (int64_t(fallback) << 26) | (int64_t(used) << 33);
+    if (last != state && reports < 60) {
+        ++reports;
+        last = state;
+        logf("track map: %d marshal sections, %d yellow flags, %d white flags, "
+             "%d spins/wrong way, %d warnings (%d section markers)",
+             active, red, white, independent, used, fallback);
+    }
 }
 
 void updateHeading(uintptr_t record, Car car) {
@@ -237,6 +449,17 @@ void marker(const GlFunctions& gl, Point p, Point direction, float radius, float
     }
     disc(gl, p, radius);
 }
+
+void warning(const GlFunctions& gl, Point p, float unit, bool incident) {
+    gl.color4f(1, incident ? 0.16f : 0.88f, 0.06f, 1);
+    gl.begin(GL_QUADS);
+    gl.vertex2f(p.x - 1.6f * unit, p.y - 4.5f * unit);
+    gl.vertex2f(p.x + 1.6f * unit, p.y - 4.5f * unit);
+    gl.vertex2f(p.x + unit, p.y + 1.3f * unit);
+    gl.vertex2f(p.x - unit, p.y + 1.3f * unit);
+    gl.end();
+    disc(gl, {p.x, p.y + 3.6f * unit}, 1.25f * unit);
+}
 }  // namespace
 
 void trackMapSample(const SceneParams* scene) {
@@ -289,19 +512,23 @@ void trackMapSample(const SceneParams* scene) {
         seen[offset / 1544] = true;
         float speed = read<float>(record - 4);  // car + 0x4F8, metres per second
         Car car = {p, {read<float>(record + 56), read<float>(record + 68)}, i < 0,
-                   live && speed >= 0 && speed < 0.5f, ranks[offset / 1544]};
+                   live && speed >= 0 && speed < 0.5f, ranks[offset / 1544],
+                   read<float>(record + 12), read<float>(record + 36),
+                   live ? read<uintptr_t>(cars + offset + 780) : 0};
         if (car.viewed) updateHeading(record, car);
         map.cars[map.count++] = car;
     }
     if (!map.count || !map.cars[0].viewed) map.viewedRecord = 0;
-    static int lastRank = -1, lastGap = -1, rankReports = 0;
+    map.hazardsCount = 0;
+    if (live) sampleHazards();
+    static int lastRank = -1, lastLaps = -1, rankReports = 0;
     Standing viewed = map.count && map.cars[0].viewed ? map.cars[0].standing : Standing{};
-    if ((lastRank != viewed.position || lastGap != viewed.lapsDown) && rankReports < 40) {
+    if ((lastRank != viewed.position || lastLaps != viewed.laps) && rankReports < 40) {
         ++rankReports;
         lastRank = viewed.position;
-        lastGap = viewed.lapsDown;
-        logf("track map: viewed race position %d (0 unavailable), %d laps down",
-             lastRank, lastGap);
+        lastLaps = viewed.laps;
+        logf("track map: viewed race position %d (0 unavailable), completed laps %d (-1 unavailable)",
+             lastRank, lastLaps);
     }
     map.ready = true;
     if (map.lastCount != map.count && map.reports < 40) {
@@ -376,7 +603,6 @@ void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, in
     }
     gl.color4f(0.1f, 0.9f, 1, 1);
     disc(gl, pixel(map.path[0]), 3 * unit);
-    Standing reference = map.count && map.cars[0].viewed ? map.cars[0].standing : Standing{};
     for (int i = map.count - 1; i >= 0; --i) {
         Car car = map.cars[i];
         Point p = pixel(car.position);
@@ -394,16 +620,41 @@ void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, in
                          -(f.x * up.x + f.y * up.y) / length};
         gl.color4f(0.04f, 0.04f, 0.04f, 1);
         marker(gl, p, direction, radius + unit, tip + 2 * unit);
-        bool ranked = reference.position && car.standing.position;
+        int gap = relativeLaps(car, map.cars[0]);
         if (car.viewed) gl.color4f(0.15f, 1, 0.45f, 1);
         else if (car.stopped || car.standing.retired) gl.color4f(0.7f, 0.7f, 0.7f, 1);
-        else if (ranked && car.standing.lapsDown > reference.lapsDown)
+        else if (gap < 0)
             gl.color4f(0.25f, 0.55f, 1, 1);
-        else if (ranked && car.standing.lapsDown < reference.lapsDown)
+        else if (gap > 0)
             gl.color4f(1, 0.25f, 0.23f, 1);
         else gl.color4f(1, 0.52f, 0.12f, 1);
         marker(gl, p, direction, radius, tip);
         if (label) drawRank(gl, p, car.standing.position, 1.2f * unit);
+    }
+    // Give a pile-up one readable warning at the current map scale.
+    Point badges[kPosts + 20];
+    int drawn = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < map.hazardsCount; ++i) {
+            auto hazard = map.hazards[i];
+            if (hazard.incident != (pass == 0)) continue;
+            Point p = pixel(hazard.point);
+            if (p.x < x || p.x > x + side || p.y < y || p.y > y + side) continue;
+            float offset = (g_mapPositions ? 13 : 11) * unit;
+            p.x += p.x + offset + 7 * unit <= x + side ? offset : -offset;
+            p.y += p.y - offset - 7 * unit >= y ? -offset : offset;
+            bool overlap = false;
+            for (int j = 0; j < drawn; ++j) {
+                float dx = badges[j].x - p.x, dy = badges[j].y - p.y;
+                if (dx * dx + dy * dy < 196 * unit * unit) {
+                    overlap = true;
+                    break;
+                }
+            }
+            if (overlap) continue;
+            badges[drawn++] = p;
+            warning(gl, p, unit, hazard.incident);
+        }
     }
     gl.matrixMode(GL_PROJECTION);
     gl.loadIdentity();
