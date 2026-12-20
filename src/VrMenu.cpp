@@ -1141,7 +1141,7 @@ struct State {
     // drag, which is what makes the element stay under the point it was grabbed by.
     //
     // Measure drag travel from the pointer position after the hold delay.
-    int pendingPanelGrab = -1;
+    int panelGrabTarget = -1;
     bool  grabbed = false;
     bool  grabDragging = false;
     float grabOffsetU = 0.0f;
@@ -2905,7 +2905,7 @@ void enterMode(Mode mode, int hand) {
     g_state.pressed = -1;
     g_state.draggingSlider = false;
     g_state.grabbed = false;
-    g_state.pendingPanelGrab = -1;
+    g_state.panelGrabTarget = -1;
     g_state.grabbedWidget = -1;
     g_state.pendingWidget = -1;
     g_state.hoveredElement = -1;
@@ -3955,7 +3955,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
         case Mode::HudTweak:
             if (g_options.vrHudPlacementMode) {
                 add("Tap %s: select pointed widget", trigger);
-                add("Hold %s %.2fs, then drag", grip, g_options.vrWidgetDragHold);
+                add("Hold %s %.2fs near selected widget, then drag", grip, g_options.vrWidgetDragHold);
                 add("%s: move widget around you", stick);
                 add("%s + %s: change distance", grip, stick);
                 add("%s + %s: resize widget", trigger, stick);
@@ -3967,7 +3967,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             }
             add("%s: select the widget under your cursor", trigger);
             add("%s + %s: resize instrument, damage or map", trigger, stick);
-            add("Hold %s %.2fs, then drag", grip, g_options.vrWidgetDragHold);
+            add("Hold %s %.2fs near selected widget, then drag", grip, g_options.vrWidgetDragHold);
             add("%s: move the selected widget", stick);
             add("%s click: reset selected widget state", stick);
             add("%s: cycle between widgets", controlName(kInputPrimary));
@@ -4587,6 +4587,14 @@ void buildCanvasSignature(char* out, size_t size, int width, int height) {
 
 // Widget corners are in either seat or head coordinates. Both rays use metres,
 // so hits in the two spaces can be compared directly.
+// Four degrees of grip tolerance around the box, including rounded corners.
+bool withinWidgetGrab(float dx, float dy, float reach) {
+    float radius = 0.0699268f * reach; // tan(4 degrees)
+    if (dx < 0) dx = 0;
+    if (dy < 0) dy = 0;
+    return dx * dx + dy * dy <= radius * radius;
+}
+
 bool widgetHoldReady() {
     double since = g_state.gripSince[g_state.hand];
     return since > 0 && menuNow() - since >= g_options.vrWidgetDragHold;
@@ -4616,8 +4624,9 @@ void pollWidgetPointer(const VrHandInput& hand) {
         headDirection = rotate(inverse, rotate(quatOf(hand.aimPose), {0, 0, -1}));
     }
 
-    Vec3 origin{}, direction{}, centre{};
+    Vec3 origin{}, direction{};
     bool canDrag = false;
+    float grabReach = 0;
     for (int i = 0; i < pribludaElementCount(); ++i) {
         float corners[4][3];
         bool seat = false;
@@ -4632,7 +4641,6 @@ void pollWidgetPointer(const VrHandInput& hand) {
         if (i == selected) {
             origin = o;
             direction = d;
-            centre = c;
             canDrag = true;
         }
         Vec3 right = sub(corner(1), corner(0));
@@ -4641,8 +4649,17 @@ void pollWidgetPointer(const VrHandInput& hand) {
         float facing = dot(d, normal);
         if (facing >= -0.0001f) continue;
         float t = dot(sub(c, o), normal) / facing;
-        if (t <= 0 || (s.widgetReach > 0 && t > s.widgetReach)) continue;
+        if (t <= 0) continue;
         Vec3 delta = sub(add(o, scale(d, t)), c);
+        if (i == selected) {
+            float w = std::sqrt(dot(right, right));
+            float h = std::sqrt(dot(up, up));
+            if (w > 0 && h > 0 &&
+                withinWidgetGrab(std::fabs(dot(delta, right)) / w - w * 0.5f,
+                                 std::fabs(dot(delta, up)) / h - h * 0.5f, t))
+                grabReach = t;
+        }
+        if (s.widgetReach > 0 && t > s.widgetReach) continue;
         if (std::fabs(dot(delta, right)) > 0.5f * dot(right, right) ||
             std::fabs(dot(delta, up)) > 0.5f * dot(up, up)) continue;
         s.widgetReach = t;
@@ -4650,21 +4667,20 @@ void pollWidgetPointer(const VrHandInput& hand) {
     }
     if (s.hoveredElement >= 0) ++s.rayHits;
     else ++s.rayMisses;
-    if (!canDrag) return;
-
     // Follow the ray on a sphere through the grab point. Angular offsets let
     // the hand start away from the centre and travel beyond the original quad.
     if (hand.squeezeHeld.pressed && hand.stickY == 0 && !hand.primary.down && !hand.stick.pressed) {
         s.grabbedWidget = selected;
         s.grabRadius = 0;
     }
+    if (!canDrag || (s.grabRadius == 0 && grabReach <= 0))
+        s.grabbedWidget = -1;
     if (s.grabbedWidget < 0) return;
     bool start = s.grabRadius == 0;
     if (start) {
         // Discard movement during the initial squeeze.
         if (!widgetHoldReady()) return;
-        Vec3 anchor = s.hoveredElement == selected
-                          ? add(origin, scale(direction, s.widgetReach)) : centre;
+        Vec3 anchor = add(origin, scale(direction, grabReach));
         s.grabRadius = std::sqrt(dot(anchor, anchor));
         s.grabbedWidget = -1;
     }
@@ -4989,14 +5005,27 @@ void vrMenuPoll() {
     }
 
     if (state.mode == Mode::HudTweak) {
-        // Only a press on the panel can start a grab. Ignore motion during the squeeze.
+        // Keep the ray near the selected widget until the drag anchor is captured.
         int selected = pribludaElementSelected();
+        bool nearWidget = false;
+        float left, top, width, height;
+        if (state.pointerOn && hand.squeezeHeld.down && !state.grabbed && selected >= 0 &&
+            pribludaElementBox(selected, left, top, width, height)) {
+            Vec3 ray = sub(surfacePoint(surface, state.pointerU, state.pointerV), positionOf(aimSeat));
+            float dx = std::fabs(state.pointerU - left - width * 0.5f) - width * 0.5f;
+            float dy = std::fabs(state.pointerV - top - height * 0.5f) - height * 0.5f;
+            nearWidget = withinWidgetGrab(dx * surface.width, dy * surface.height,
+                                          std::sqrt(dot(ray, ray)));
+        }
         if (hand.squeezeHeld.pressed)
-            state.pendingPanelGrab = state.pointerOn ? selected : -1;
-        if (!hand.squeezeHeld.down || state.pendingPanelGrab != selected)
-            state.pendingPanelGrab = -1;
-        if (state.pendingPanelGrab >= 0 && state.pointerOn && widgetHoldReady()) {
-            state.pendingPanelGrab = -1;
+            state.panelGrabTarget = nearWidget ? selected : -1;
+        if (!hand.squeezeHeld.down || state.panelGrabTarget != selected ||
+            (!state.grabbed && !nearWidget)) {
+            state.panelGrabTarget = -1;
+            state.grabbed = false;
+            state.grabDragging = false;
+        }
+        if (state.panelGrabTarget >= 0 && !state.grabbed && widgetHoldReady()) {
             float x = 0.0f;
             float y = 0.0f;
             if (pribludaElementPosition(selected, x, y)) {
@@ -5013,11 +5042,8 @@ void vrMenuPoll() {
             float dv = state.pointerV - state.grabStartV;
             if (du * du + dv * dv >= kGrabSlop * kGrabSlop) state.grabDragging = true;
         }
-        if (!hand.squeezeHeld.down) {
-            state.grabbed = false;
-            state.grabDragging = false;
-        }
     } else {
+        state.panelGrabTarget = -1;
         state.grabbed = false;
         state.grabDragging = false;
     }
