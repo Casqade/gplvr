@@ -4,6 +4,7 @@
 #include "baked_gpl/BakedPass.h"
 #include "baked_gpl/TrackBake.h"
 #include "DamageOverlay.h"
+#include "HudOverlay.h"
 #include "TrackMap.h"
 #include "Proximity.h"
 #include "DataRebase.h"
@@ -1650,7 +1651,7 @@ int __cdecl screenDisplayHook(void* surface) {
     //
     bool background = !keepDrawingWhileUnfocused() && !windowHasFocus();
 
-    // The damage table, map and proximity arrows share the flat overlay pass.
+    // All flat HUD widgets share one overlay pass.
     drawFlatWidgets();
     trackMapEndFrame();
 

@@ -1,6 +1,7 @@
 #include "Pribluda.h"
 
 #include "DamageOverlay.h"
+#include "PedalMeters.h"
 #include "TrackMap.h"
 #include "FrameBudget.h"
 #include "GlInterop.h"
@@ -182,6 +183,10 @@ constexpr const char* kDefaultLayout =
     "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner, size its\r\n"
     "; text against the other widgets', 0.5 to 4.\r\n"
     "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n"
+    "\r\n[gplvr_pedals]\r\n"
+    "; Clutch (blue), brake (red), throttle (green). Size 1 = 13% of the shorter side.\r\n"
+    "; White lines show effective pedal travel after driving aids and automatic controls.\r\n"
+    "show = 1\r\nX =0.9200\r\nY =0.7800\r\nsize =1.00\r\n"
     "\r\n[gplvr_map]\r\n"
     "; X/Y position, size 1 = 30% of the shorter side.\r\n"
     "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n"
@@ -194,9 +199,10 @@ constexpr const char* kDefaultLayout =
 // written before it existed would not have one, so it gets this one until the layout is saved.
 constexpr int    kPanelDamage = -2;
 constexpr int    kPanelMap = -3;
+constexpr int    kPanelPedals = -4;
 enum DashPart { Oil, Speed, Gear, Rpm, Fuel, DashCount };
-constexpr int dashPanel(int part) { return -4 - part; }
-constexpr int dashPart(int panel) { return -4 - panel; }
+constexpr int dashPanel(int part) { return -5 - part; }
+constexpr int dashPart(int panel) { return -5 - panel; }
 constexpr const char* kDashSections[] = {
     "dash_oil", "dash_speed", "dash_gear", "dash_rpm", "dash_fuel"};
 constexpr const char* kDashNames[] = {"oil", "speed", "gear", "rpm", "fuel"};
@@ -260,6 +266,8 @@ struct Layout {
     bool     migrateDash = false;
     Override damage;
     Override circuit;
+    Override pedals;
+    double   pedalSize = 1;
     double   mapSize = 1;
     double   damageSize = kDamageDefaultSize;  // its text, in the panel's own text size
 };
@@ -332,6 +340,7 @@ int g_panelBoxSizes[kBoxSizeCount] = {};
 // draw measured in panel texels, for the layout mode's outline.
 unsigned char g_damageShow = 1;
 unsigned char g_mapShow = 0;
+unsigned char g_pedalShow = 0;
 int           g_damageWidth = 0;
 int           g_damageHeight = 0;
 
@@ -417,13 +426,19 @@ Fraction readFraction(const char* section, const char* key) {
     return f;
 }
 
-Fraction mapFraction(const char* key, double fallback, double low, double high) {
-    Fraction f = readFraction("gplvr_map", key);
+Fraction mapFraction(const char* key, double fallback, double low, double high,
+                     const char* section = "gplvr_map") {
+    Fraction f = readFraction(section, key);
     if (!f.set || !(f.value >= low && f.value <= high)) return {true, fallback};
     return f;
 }
 
-void loadMap() {
+void loadNativeWidgets() {
+    g_layout.pedals.show = readInt("gplvr_pedals", "show") != 0;
+    g_pedalShow = g_layout.pedals.show;
+    g_layout.pedals.x = mapFraction("X", 0.92, 0, 1, "gplvr_pedals");
+    g_layout.pedals.y = mapFraction("Y", 0.78, -1, 1, "gplvr_pedals");
+    g_layout.pedalSize = mapFraction("size", 1, 0.5, 4, "gplvr_pedals").value;
     savedMapPositions = g_mapPositions = readInt("gplvr_map", "showPositions") == 1;
     savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientationMode") != 0;
     int zoom = static_cast<int>(mapFraction("scale", 0, -1, kMapMaxZoomMetres).value);
@@ -508,7 +523,7 @@ void loadLayout() {
     if (!g_layout.damage.x.set) g_layout.damage.x = {true, kDamageDefaultX};
     if (!g_layout.damage.y.set) g_layout.damage.y = {true, kDamageDefaultY};
     g_layout.damageSize = readDamageSize();
-    loadMap();
+    loadNativeWidgets();
     loadWidgetPoses();
 
     g_layout.present = true;
@@ -749,6 +764,7 @@ void setInt(unsigned char* config, int offset, int value) {
 // pribluda's own show flag for a panel (-1 for the dash), or null before bind(). The damage
 // table's is gplvr's.
 unsigned char* liveShow(int panel) {
+    if (panel == kPanelPedals) return &g_pedalShow;
     if (panel == kPanelMap) return &g_mapShow;
     if (panel == kPanelDamage) return &g_damageShow;
     if (!g_prib.config) return nullptr;
@@ -758,6 +774,7 @@ unsigned char* liveShow(int panel) {
 }
 
 int& layoutShow(int panel) {
+    if (panel == kPanelPedals) return g_layout.pedals.show;
     if (dashPart(panel) >= 0) return g_layout.dash[dashPart(panel)].show;
     if (panel == kPanelMap) return g_layout.circuit.show;
     if (panel == kPanelDamage) return g_layout.damage.show;
@@ -786,7 +803,7 @@ bool setLiveShow(int panel, int show) {
         setLiveShow(-1, any);
         return true;
     }
-    if (panel == kPanelDamage || panel == kPanelMap) return true;
+    if (panel == kPanelDamage || panel == kPanelMap || panel == kPanelPedals) return true;
     unsigned char* config = static_cast<unsigned char*>(g_prib.config);
     if (value && isBoard(panel) && config[kOffOverlayBoards]) {
         for (int board : kBoardPanels) {
@@ -952,6 +969,7 @@ constexpr Element kElements[] = {
     {"fuel", dashPanel(Fuel), -1, -1, -1, -1},
     {"damage", kPanelDamage, -1, -1, -1, -1},
     {"track map", kPanelMap, -1, -1, -1, -1},
+    {"pedals", kPanelPedals, -1, -1, -1, -1},
 };
 constexpr int kElementCount = sizeof(kElements) / sizeof(kElements[0]);
 WidgetPose g_poses[kElementCount];
@@ -1040,6 +1058,9 @@ bool elementPosition(int element, Fraction*& x, Fraction*& y) {
     if (panel == kPanelDamage) {
         x = &g_layout.damage.x;
         y = &g_layout.damage.y;
+    } else if (panel == kPanelPedals) {
+        x = &g_layout.pedals.x;
+        y = &g_layout.pedals.y;
     } else if (panel == kPanelMap) {
         x = &g_layout.circuit.x;
         y = &g_layout.circuit.y;
@@ -1071,9 +1092,10 @@ bool elementShown(int element) {
 // stick moves. An element never drawn has no measured size either, so its box falls back to
 // kOutlineMinSize -- small, but the tweak mode crosses hidden ones out, which is what makes
 // it findable.
-    int panel = kElements[element].panel;
-    if (!g_pribWidgets && panel != kPanelDamage && panel != kPanelMap) return false;
 bool elementSelectable(int element) {
+    int panel = kElements[element].panel;
+    if (!g_pribWidgets && panel != kPanelDamage && panel != kPanelMap && panel != kPanelPedals)
+        return false;
     Fraction* x = nullptr;
     Fraction* y = nullptr;
     return elementPosition(element, x, y);
@@ -1083,6 +1105,12 @@ bool elementSelectable(int element) {
 // size pribluda measured when it last drew it there.
 bool elementBox(int element, int width, int height, Box& box) {
     const Element& e = kElements[element];
+    if (e.panel == kPanelPedals) {
+        pribludaPedalBox(width, height, box.x, box.y, box.width, box.height);
+        if (g_options.vrHudPlacementMode && g_layout.pedals.y.value < 0)
+            box.y = toPixels(g_layout.pedals.y, height);
+        return true;
+    }
     if (e.panel == kPanelMap) {
         pribludaMapBox(width, height, box.x, box.y, box.width);
         if (g_options.vrHudPlacementMode && g_layout.circuit.y.value < 0)
@@ -1244,7 +1272,8 @@ bool startStateChanged() {
         unsigned char* flag = liveShow(panel);
         if (show != kUnset && flag && (*flag ? 1 : 0) != show) return true;
     }
-    return g_damageShow != g_layout.damage.show || g_mapShow != g_layout.circuit.show;
+    return g_damageShow != g_layout.damage.show || g_mapShow != g_layout.circuit.show ||
+           g_pedalShow != g_layout.pedals.show;
 }
 
 // WritePrivateProfileString replaces each value in place, so the file's comments and order
@@ -1276,10 +1305,15 @@ void saveLayout() {
         writeFraction("gplvr_map", "Y", g_layout.circuit.y, written, failed, error);
         _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.mapSize);
         writeValue("gplvr_map", "size", size, written, failed, error);
+        writeFraction("gplvr_pedals", "X", g_layout.pedals.x, written, failed, error);
+        writeFraction("gplvr_pedals", "Y", g_layout.pedals.y, written, failed, error);
+        _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.pedalSize);
+        writeValue("gplvr_pedals", "size", size, written, failed, error);
     }
     if (g_pribWidgets) writeDash(!g_options.vrHudPlacementMode, written, failed, error);
     writeShow("gplvr_damage", "show", kPanelDamage, written, failed, error);
     writeShow("gplvr_map", "show", kPanelMap, written, failed, error);
+    writeShow("gplvr_pedals", "show", kPanelPedals, written, failed, error);
     for (int i = 0; i < kElementCount; ++i) {
         if (!g_poseDirty[i]) continue;
         auto p = g_poses[i];
@@ -1495,6 +1529,12 @@ void drawOwnWidgets(const GlFunctions& gl, int width, int height) {
             if (drawDamage(gl, width, height))
                 presenterCaptureWidget(i, 0, 0, g_damageWidth < width - 8 ? g_damageWidth + 8 : width,
                                        g_damageHeight < height - 8 ? g_damageHeight + 8 : height);
+        } else if (panel == kPanelPedals && g_pedalShow) {
+            clearWidget(gl);
+            int x, y, w, h;
+            pribludaPedalBox(width, height, x, y, w, h);
+            if (drawPedalMeters(gl, width, height))
+                presenterCaptureWidget(i, x, y, w, h);
         } else if (panel == kPanelMap && g_mapShow && trackMapReady()) {
             clearWidget(gl);
             trackMapDrawPanel(gl, width, height);
@@ -1530,9 +1570,26 @@ bool pribludaSaveMapView() {
 bool pribludaMapEnabled() {
     if (!g_options.vr && !g_layoutPath[0]) {
         pathsOwnFile(g_layoutPath, sizeof(g_layoutPath), kLayoutFile);
-        loadMap();
+        loadNativeWidgets();
     }
     return g_mapShow && (!g_options.vr || hudLayer() != 0);
+}
+
+bool pribludaPedalsEnabled() {
+    if (!g_layoutPath[0] && !g_options.vr) pribludaMapEnabled();
+    return g_pedalShow != 0;
+}
+
+void pribludaPedalBox(int width, int height, int& x, int& y, int& w, int& h) {
+    int original = height - panelExtension(width, height);
+    int limit = width < original ? width : original;
+    h = static_cast<int>(limit * 0.13 * g_layout.pedalSize + 0.5);
+    w = (h * 13 + 10) / 20;
+    x = toPixels(g_layout.pedals.x, width);
+    y = panelY(g_layout.pedals.y, width, height);
+    if (y < 0) y = 0;
+    if (x > width - w) x = width - w;
+    if (y > height - h) y = height - h;
 }
 
 void pribludaMapBox(int width, int height, int& x, int& y, int& side) {
@@ -1691,6 +1748,7 @@ void pribludaDrawHud() {
         } else {
             drawDamage(gl, width, height);
             if (g_mapShow && trackMapReady()) trackMapDrawPanel(gl, width, height);
+            if (g_pedalShow) drawPedalMeters(gl, width, height);
         }
 
         // After the swap back, so g_panelBoxSizes holds what this draw measured.
@@ -1941,6 +1999,9 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
     } else if (panel == kPanelMap) {
         fileX = mapFraction("X", 0.8, 0, 1);
         fileY = mapFraction("Y", 0.05, -1, 1);
+    } else if (panel == kPanelPedals) {
+        fileX = mapFraction("X", 0.92, 0, 1, "gplvr_pedals");
+        fileY = mapFraction("Y", 0.78, -1, 1, "gplvr_pedals");
     } else if (dashPart(panel) >= 0) {
         fileX = readFraction(kDashSections[dashPart(panel)], "X");
         fileY = readFraction(kDashSections[dashPart(panel)], "Y");
@@ -1960,6 +2021,9 @@ bool pribludaElementReset(int element) {
     float y = 0.0f;
     if (!pribludaElementFilePosition(element, x, y)) return false;
     bool moved = pribludaElementSetPosition(element, x, y);
+    if (kElements[element].panel == kPanelPedals)
+        return pribludaElementSetTextSize(element, static_cast<float>(
+                   mapFraction("size", 1, 0.5, 4, "gplvr_pedals").value)) || moved;
     int part = dashPart(kElements[element].panel);
     if (part >= 0)
         return pribludaElementSetTextSize(element, static_cast<float>(dashScale(part))) || moved;
@@ -1978,6 +2042,8 @@ float pribludaDashScale(int element) {
 }
 
 float pribludaElementTextSize(int element) {
+    if (element >= 0 && element < kElementCount && kElements[element].panel == kPanelPedals)
+        return static_cast<float>(g_layout.pedalSize);
     if (element >= 0 && element < kElementCount && dashPart(kElements[element].panel) >= 0)
         return pribludaDashScale(element);
     if (element >= 0 && element < kElementCount && kElements[element].panel == kPanelMap)
@@ -1994,6 +2060,7 @@ bool pribludaElementSetTextSize(int element, float size) {
                                            : static_cast<double>(size);
     int panel = kElements[element].panel;
     double& scale = dashPart(panel) >= 0 ? g_layout.dashSize[dashPart(panel)]
+                    : panel == kPanelPedals ? g_layout.pedalSize
                     : panel == kPanelMap ? g_layout.mapSize : g_layout.damageSize;
     if (static_cast<float>(value) == static_cast<float>(scale)) return false;
     scale = value;

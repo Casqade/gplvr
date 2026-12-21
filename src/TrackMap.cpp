@@ -4,6 +4,7 @@
 #include "CodeProbe.h"
 #include "DataRebase.h"
 #include "GlInterop.h"
+#include "HudOverlay.h"
 #include "Log.h"
 #include "Pe.h"
 #include "Pribluda.h"
@@ -895,7 +896,11 @@ void trackMapEndFrame() {
 }
 
 // Pixel coordinates, Y down. Use filled geometry for consistent widths across drivers.
-void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, int side) {
+void trackMapDrawPanel(const GlFunctions& gl, int width, int height) {
+    if (!hudGlUsable(gl)) return;
+    int x, y, side;
+    pribludaMapBox(width, height, x, y, side);
+    hudProjection(gl, width, height);
     if (!map.ready || side < 16) return;
     static int lastSide = 0;
     static int lastZoom = -1, lastOrientation = -1;

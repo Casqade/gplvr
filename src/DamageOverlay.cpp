@@ -2,13 +2,10 @@
 
 #include "CodeProbe.h"
 #include "DamagePhysics.h"
-#include "TrackMap.h"
-#include "Proximity.h"
+#include "HudOverlay.h"
 #include "FlatTarget.h"
 #include "Hooks.h"
 #include "Log.h"
-#include "MenuScale.h"
-#include "Pribluda.h"
 #include "QuickMenu.h"
 #include "TaskRate.h"
 #include "VrText.h"
@@ -484,15 +481,6 @@ Rgb severity(int value, int maximum) {
     return mix(kDamaged, kBad, static_cast<float>(value) / static_cast<float>(maximum));
 }
 
-void quad(const GlFunctions& gl, float x0, float y0, float x1, float y1) {
-    gl.begin(GL_QUADS);
-    gl.vertex2f(x0, y0);
-    gl.vertex2f(x1, y0);
-    gl.vertex2f(x1, y1);
-    gl.vertex2f(x0, y1);
-    gl.end();
-}
-
 // Columns, in characters of the monospaced font.
 constexpr int kNameChars = 13;
 constexpr int kCellChars = 6;
@@ -722,35 +710,10 @@ void drawTable(const GlFunctions& gl, int slot, float left, float top, float bac
     if (backdropOpacity > 0.0f) {
         float pad = charWidth * 0.5f;
         gl.color4f(0.0f, 0.0f, 0.0f, backdropOpacity);
-        quad(gl, left - pad, top - pad, left + width + pad, top + height + pad);
+        hudQuad(gl, left - pad, top - pad, left + width + pad, top + height + pad);
     }
     Layout l = {&gl, slot, left, top, charWidth, lineHeight, ascent, nowSeconds()};
     drawContent(l, s.record, full);
-}
-
-// The state a 2D pass over somebody else's frame or texture needs, after the caller has saved
-// everything with glPushAttrib: no texturing, depth, stencil, scissor, culling or lighting.
-void plainState(const GlFunctions& gl) {
-    gl.disable(GL_TEXTURE_2D);
-    gl.disable(GL_TEXTURE_1D);
-    gl.disable(GL_DEPTH_TEST);
-    gl.disable(GL_STENCIL_TEST);
-    gl.disable(GL_ALPHA_TEST);
-    gl.disable(GL_SCISSOR_TEST);
-    gl.disable(GL_CULL_FACE);
-    gl.disable(GL_LIGHTING);
-    gl.disable(GL_FOG);
-    gl.disable(GL_COLOR_LOGIC_OP);
-    gl.disable(GL_LINE_STIPPLE);
-    if (gl.polygonMode) gl.polygonMode(GL_FRONT_AND_BACK, GL_FILL);
-    gl.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-}
-
-bool glUsable(const GlFunctions& gl) {
-    return gl.begin && gl.end && gl.vertex2f && gl.color4f && gl.viewport && gl.matrixMode &&
-           gl.loadIdentity && gl.ortho && gl.pushMatrix && gl.popMatrix && gl.pushAttrib &&
-           gl.popAttrib && gl.getIntegerv && gl.disable && gl.enable && gl.blendFunc &&
-           gl.colorMask;
 }
 
 }  // namespace
@@ -819,19 +782,10 @@ bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeig
     State& s = g_state;
     width = 0;
     height = 0;
-    if (!s.live || !glUsable(gl)) return false;
+    if (!s.live || !hudGlUsable(gl)) return false;
     if (!vrTextEnsure(gl, kVrTextOverlay, fontPixels)) return false;
 
-    gl.viewport(0, 0, panelWidth, panelHeight);
-    gl.matrixMode(GL_PROJECTION);
-    gl.loadIdentity();
-    gl.ortho(0.0, panelWidth, panelHeight, 0.0, -1.0, 1.0);
-    gl.matrixMode(GL_MODELVIEW);
-    gl.loadIdentity();
-    plainState(gl);
-    // The panel keeps coverage in alpha and pribluda draws it unblended, so the backdrop's alpha
-    // is written as it is and the text over it is opaque.
-    gl.disable(GL_BLEND);
+    hudProjection(gl, panelWidth, panelHeight);
 
     float w = 0.0f;
     float h = 0.0f;
@@ -843,63 +797,19 @@ bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeig
     return width > 0;
 }
 
-void trackMapDrawPanel(const GlFunctions& gl, int width, int height) {
-    if (!glUsable(gl)) return;
-    int x, y, side;
-    pribludaMapBox(width, height, x, y, side);
-    gl.viewport(0, 0, width, height);
-    gl.matrixMode(GL_PROJECTION);
-    gl.loadIdentity();
-    gl.ortho(0.0, width, height, 0.0, -1.0, 1.0);
-    gl.matrixMode(GL_MODELVIEW);
-    gl.loadIdentity();
-    plainState(gl);
-    gl.disable(GL_BLEND);
-    trackMapDraw(gl, width, height, x, y, side);
+bool damageOverlayFlatReady() {
+    return g_options.flatDamageOverlay && g_state.live;
 }
 
-void drawFlatWidgets() {
+void damageOverlayDrawFlat(const GlFunctions& gl, int width, int height, bool full) {
     State& s = g_state;
-    if (g_options.vr) return;
-    static int show = pribludaReadDamageShow();
-    bool damage = g_options.flatDamageOverlay && s.live && show;
-    if (!damage && !trackMapReady() && !proximityReady()) return;
-    bool full = show == 2;
-    GlFunctions gl;
-    if (!glResolve(gl) || !glUsable(gl)) return;
-
-    int width = 0;
-    int height = 0;
-    bool sized = flatTargetActive() ? flatTargetFrameSize(width, height)
-                                    : glDrawableSize(gl, width, height);
-    if (!sized || width <= 0 || height <= 0) return;
-
-    // Whatever roglv2 still holds in its bins is drawn before the table, not over it.
-    rasterFlushPending();
-
     // A fiftieth of the frame's height at size 1: 22 pixels at 1080.
     int font = static_cast<int>(height * g_options.flatDamageOverlaySize / 50.0f + 0.5f);
-
-    GLint savedMode = GL_MODELVIEW;
-    gl.getIntegerv(GL_MATRIX_MODE, &savedMode);
-    gl.pushAttrib(GL_ALL_ATTRIB_BITS);
-    gl.matrixMode(GL_PROJECTION);
-    gl.pushMatrix();
-    gl.loadIdentity();
-    gl.ortho(0.0, width, height, 0.0, -1.0, 1.0);
-    gl.matrixMode(GL_MODELVIEW);
-    gl.pushMatrix();
-    gl.loadIdentity();
-    gl.viewport(0, 0, width, height);
-    plainState(gl);
-    gl.enable(GL_BLEND);
-    gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-
     float w = 0.0f;
     float h = 0.0f;
     float left = 0.0f;
     float top = 0.0f;
-    if (damage && vrTextEnsure(gl, kVrTextOverlay, font) && tableSize(kVrTextOverlay, full, w, h)) {
+    if (vrTextEnsure(gl, kVrTextOverlay, font) && tableSize(kVrTextOverlay, full, w, h)) {
         // Kept on the frame, so 1, 1 is the bottom-right corner at any size. A line whose left end
         // is off the frame would not be drawn at all: glRasterPos refuses a clipped position.
         left = g_options.flatDamageOverlayX * width;
@@ -910,22 +820,6 @@ void drawFlatWidgets() {
         if (top < 0.0f) top = 0.0f;
         drawTable(gl, kVrTextOverlay, left, top, 0.45f, full, w, h);
     }
-    if (trackMapReady()) trackMapDrawPanel(gl, width, height);
-    if (proximityReady()) {
-        // The map restores the full viewport and leaves blending disabled.
-        plainState(gl);
-        gl.enable(GL_BLEND);
-        gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-        proximityDraw(gl, width, height);
-    }
-
-    gl.matrixMode(GL_MODELVIEW);
-    gl.popMatrix();
-    gl.matrixMode(GL_PROJECTION);
-    gl.popMatrix();
-    gl.popAttrib();
-    gl.matrixMode(static_cast<GLenum>(savedMode));
-
     if (w > 0.0f) {
         ++s.flatDraws;
         if (!s.reportedFlat) {

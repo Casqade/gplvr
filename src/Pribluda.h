@@ -52,6 +52,8 @@ bool pribludaSetWidgetPose(int element, WidgetPose pose);
 // Saved damage display for both render paths, independent of pribluda.dll.
 int pribludaReadDamageShow();
 bool pribludaMapEnabled();
+bool pribludaPedalsEnabled();
+void pribludaPedalBox(int width, int height, int& x, int& y, int& w, int& h);
 extern int g_mapOrientation;
 extern int g_mapZoom;
 extern bool g_mapPositions;

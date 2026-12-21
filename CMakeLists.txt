@@ -100,6 +100,8 @@ else()
         src/CarTeam.cpp
         src/CodeProbe.cpp
         src/DamageOverlay.cpp
+        src/HudOverlay.cpp
+        src/PedalMeters.cpp
         src/TrackMap.cpp
         src/Proximity.cpp
         src/DamagePhysics.cpp
