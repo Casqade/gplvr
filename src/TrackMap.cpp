@@ -765,6 +765,14 @@ void marker(const GlFunctions& gl, Point p, Point direction, float radius, float
 
 void warning(const GlFunctions& gl, Point p, float unit, bool incident) {
     gl.color4f(1, incident ? 0.16f : 0.88f, 0.06f, 1);
+    gl.begin(GL_TRIANGLE_STRIP);
+    for (int i = 0; i <= 32; ++i) {
+        float angle = i * (6.2831853f / 32);
+        float dx = std::cos(angle) * unit, dy = std::sin(angle) * unit;
+        gl.vertex2f(p.x + 5.8f * dx, p.y + 5.8f * dy);
+        gl.vertex2f(p.x + 7.0f * dx, p.y + 7.0f * dy);
+    }
+    gl.end();
     gl.begin(GL_QUADS);
     gl.vertex2f(p.x - 1.6f * unit, p.y - 4.5f * unit);
     gl.vertex2f(p.x + 1.6f * unit, p.y - 4.5f * unit);
