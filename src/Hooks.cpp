@@ -1652,7 +1652,6 @@ int __cdecl screenDisplayHook(void* surface) {
 
     // The damage table, map and proximity arrows share the flat overlay pass.
     drawFlatWidgets();
-    proximityEndFrame();
     trackMapEndFrame();
 
     // Every stampDraw of the frame has been issued, so anything the fast text path still has
@@ -1719,6 +1718,7 @@ int __cdecl screenDisplayHook(void* surface) {
     frameBudgetSwitch(kSpanExtra);
     frameBudgetSuppress(true);
     renderExtraFrames();
+    proximityEndFrame();
     frameBudgetSuppress(false);
     frameBudgetSwitch(kSpanTailGame);
     return presented;
@@ -1957,8 +1957,9 @@ void __cdecl sceneRenderHook(void* params) {
     bool cockpit = false;
     bool moved = flatView && flatCameraOffset(savedOrientation, offset, cockpit);
     if (!windowInFrontEnd()) {
-        bool proximity = flatView && cockpit && g_options.flatProximity &&
-                         g_options.proximityOpacity > 0 && quickMenuDrivingScreenShown();
+        bool proximity = flatView ? cockpit && g_options.flatProximity :
+                                    g_options.vrProximity && stereoCockpitCamera();
+        proximity = proximity && g_options.proximityOpacity > 0 && quickMenuDrivingScreenShown();
         bool showMap = pribludaMapEnabled();
         if (showMap || proximity) sampleSceneCars(scene, showMap, proximity);
     }
@@ -2933,6 +2934,7 @@ void loadOptions(const char* fileName) {
     g_options.flatOffscreenFrame =
         GetPrivateProfileIntA("gplvr", "flatOffscreenFrame", 0, path) != 0;
     g_options.flatProximity = GetPrivateProfileIntA("gplvr", "flatProximity", 1, path) != 0;
+    g_options.vrProximity = GetPrivateProfileIntA("gplvr", "vrProximity", 0, path) != 0;
     GetPrivateProfileStringA("gplvr", "proximitySize", "1.0", text, sizeof(text), path);
     g_options.proximitySize = std::fmin(3.0f, std::fmax(0.5f, static_cast<float>(atof(text))));
     GetPrivateProfileStringA("gplvr", "proximityOpacity", "0.85", text, sizeof(text), path);
@@ -3091,8 +3093,8 @@ void loadOptions(const char* fileName) {
              : "flat world frames are drawn straight into the window");
     logf("options: flatHorizonLock=%.2f flatReplayHorizonLock=%.2f",
          g_options.flatHorizonLock, g_options.flatReplayHorizonLock);
-    logf("options: flatProximity=%d proximitySize=%.2f proximityOpacity=%.2f",
-         g_options.flatProximity, g_options.proximitySize, g_options.proximityOpacity);
+    logf("options: flatProximity=%d vrProximity=%d proximitySize=%.2f proximityOpacity=%.2f",
+         g_options.flatProximity, g_options.vrProximity, g_options.proximitySize, g_options.proximityOpacity);
     logf("options: flatDamageOverlay=%d flatDamageOverlayX=%.3f flatDamageOverlayY=%.3f "
          "flatDamageOverlaySize=%.2f (%s)",
          g_options.flatDamageOverlay ? 1 : 0, g_options.flatDamageOverlayX,

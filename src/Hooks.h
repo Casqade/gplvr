@@ -792,6 +792,7 @@ struct Options {
     bool flatOffscreenFrame = false;
 
     bool  flatProximity = true;
+    bool  vrProximity = false;
     float proximitySize = 1.0f;
     float proximityOpacity = 0.85f;
 

@@ -21,6 +21,7 @@
 #include "RenderProfile.h"
 #include "MirrorUv.h"
 #include "Pe.h"
+#include "Proximity.h"
 #include "RenderTarget.h"
 #include "ReplayPanel.h"
 #include "SegmentSearch.h"
@@ -1348,6 +1349,8 @@ void localToWorld(const float m[9], float lx, float ly, float lz, float& wx, flo
     wz = m[6] * lx + m[7] * ly + m[8] * lz;
 }
 
+bool stereoCockpitCamera() { return cockpitCamera(); }
+
 bool flatCameraOffset(const float orientation[9], float world[3], bool& cockpit) {
     cockpit = cockpitCamera();
     int driver = -1, team = -1;
@@ -2438,6 +2441,10 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
                  (vr[0].offset[1] + vr[1].offset[1]) * 0.5f,
                  (vr[0].offset[2] + vr[1].offset[2]) * 0.5f, centreX, centreY, centreZ);
     walkSetCentre(savedX + centreX, savedY + centreY, savedZ + centreZ);
+    if (g_options.vrProximity && proximityReady()) {
+        float origin[] = {savedX, savedY, savedZ};
+        proximityPrepareEyes(vr, origin, savedOrientation, g_state.eyeRect[0][2], g_state.eyeRect[0][3]);
+    }
 
     // Which glasses each eye can see (report 105 section 4.45), from the orientation and position
     // each pass below writes. A pane no eye that samples it can see is not rendered this frame;
@@ -2704,6 +2711,12 @@ bool stereoRender(SceneParams* params, void(__cdecl* original)(void*)) {
         if (virtualPlaced && g_state.virtualView) {
             float eye[3] = {params->eyeX, params->eyeY, params->eyeZ};
             drawVirtualMirror(paneFrame, pass, eye, composed);
+        }
+        if (g_options.vrProximity && proximityReady()) {
+            const int* r = g_state.eyeRect[pass];
+            int viewport[] = {r[0], g_state.sourceHeight - r[1] - r[3], r[2], r[3]};
+            rasterFlushPending();
+            proximityDrawEye(vr, pass, viewport);
         }
         // Inside a frame-trace window: the eye's bins are flushed now rather than at the next
         // bind, so the GL viewport and scissor read are the ones its polygons were drawn with.

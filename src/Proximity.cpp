@@ -4,6 +4,7 @@
 #include "Hooks.h"
 #include "Log.h"
 #include "Pe.h"
+#include "VrCamera.h"
 
 #include <chrono>
 #include <cmath>
@@ -24,7 +25,11 @@ struct History {
 struct Arrow {
     float x, y, distance, impact;
     int level, slot;
+    Vec position;
 };
+struct Cue { float x, y, alpha; };
+Cue cues[20];
+float radiusX, radiusY;
 History history[20];
 Arrow arrows[20];
 int arrowCount = 0, driver = -1;
@@ -187,7 +192,7 @@ void consider(const Layout& layout, const Pose& own, Size size, const SceneCar& 
     float x = -p.y, y = std::fmax(0.0f, -p.x);
     float distance = std::sqrt(x*x + y*y);
     if (distance < 0.05f) return;
-    Arrow next = {x/distance, y/distance, distance, predicted ? hit : -1, level, car.slot};
+    Arrow next = {x/distance, y/distance, distance, predicted ? hit : -1, level, car.slot, other.position};
     // Keep the more urgent arrow when several cars occupy the same bearing.
     for (int i = 0; i < arrowCount; ++i) {
         Arrow& old = arrows[i];
@@ -241,19 +246,29 @@ void proximityEndFrame() {
     arrowCount = 0;
 }
 
-void proximityDraw(const GlFunctions& gl, int width, int height) {
-    float unit = std::fmin(float(height), width * 0.8f);
-    float opacity = g_options.proximityOpacity;
+namespace {
+template<class Project>
+void drawArrows(const GlFunctions& gl, int width, int height, bool vr, Project project) {
+    float unit = vr ? 2.0f : std::fmin(float(height), width * 0.8f);
     auto now = Clock::now();
     gl.begin(GL_TRIANGLES);
     for (int i = 0; i < arrowCount; ++i) {
         Arrow a = arrows[i];
+        float opacity = g_options.proximityOpacity;
         float x = width*0.5f + unit*0.48f*a.x, y = height*0.52f + unit*0.31f*a.y;
+        if (vr) {
+            if (cues[i].alpha <= 0) continue;
+            opacity *= cues[i].alpha;
+            a.x = cues[i].x;
+            a.y = cues[i].y;
+            x = radiusX*a.x;
+            y = 0.10f + radiusY*a.y;
+        }
         float scale = unit*g_options.proximitySize*(0.011f + 0.003f*a.level);
         float age = std::chrono::duration<float>(now-history[a.slot].pulse).count();
         if (a.level == 3 && age >= 0 && age < 0.24f) scale *= 1 + 0.2f*std::sin(age*13.09f);
         auto vertex = [&](float along, float across) {
-            gl.vertex2f(x + scale*(along*a.x - across*a.y), y + scale*(along*a.y + across*a.x));
+            project(x + scale*(along*a.x - across*a.y), y + scale*(along*a.y + across*a.x));
         };
         gl.color4f(1, 1, 1, opacity);
         vertex(1.25f,0); vertex(-0.9f,1.04f); vertex(-0.9f,-1.04f);
@@ -264,15 +279,140 @@ void proximityDraw(const GlFunctions& gl, int width, int height) {
     gl.end();
     static int previous = 0, reports = 0;
     int key = 0;
-    for (int i = 0; i < arrowCount; ++i) key |= 1 << arrows[i].level;
+    for (int i = 0; i < arrowCount; ++i)
+        if (!vr || cues[i].alpha > 0) key |= 1 << arrows[i].level;
     if (key != previous && reports < 40) {
         ++reports;
         for (int i = 0; i < arrowCount; ++i) {
+            if (vr && cues[i].alpha <= 0) continue;
             Arrow a = arrows[i];
-            logf("proximity: %dx%d slot %d bearing (%.2f,%.2f) %.1f m level %d impact %.2f s (-1 none)",
-                 width, height, a.slot, a.x, a.y, a.distance, a.level, a.impact);
+            logf("proximity: %s %dx%d slot %d bearing (%.2f,%.2f) %.1f m level %d impact %.2f s (-1 none)",
+                 vr ? "VR" : "flat", width, height, a.slot, a.x, a.y, a.distance, a.level, a.impact);
         }
     }
     previous = key;
+}
+}  // namespace
+
+void proximityDraw(const GlFunctions& gl, int width, int height) {
+    drawArrows(gl, width, height, false, [&](float x, float y) { gl.vertex2f(x,y); });
+}
+
+void proximityPrepareEyes(const VrEye* eyes, const float origin[3], const float orientation[9],
+                          int width, int height) {
+    // Test each centre against both asymmetric eye frusta before drawing either eye.
+    constexpr float visible = 0.75f;
+    radiusX = 0.62f;
+    radiusY = 0.48f;
+    for (int e = 0; e < 2; ++e) {
+        const VrEye& eye = eyes[e];
+        float h = std::tan(eye.fov*0.5f);
+        float v = width > 0 ? h*eye.aspect*height/width : 0;
+        radiusX = std::fmin(radiusX, 0.85f*h*std::fmax(0.1f, visible-std::fabs(eye.principalX)));
+        radiusY = std::fmin(radiusY, 0.65f*v*std::fmax(0.1f, visible-eye.principalY));
+    }
+    for (int i = 0; i < arrowCount; ++i) {
+        cues[i] = {};
+        Vec p = arrows[i].position;
+        float delta[] = {p.x-origin[0], p.y-origin[1], p.z-origin[2]};
+        float camera[3] = {};
+        for (int j = 0; j < 3; ++j)
+            for (int k = 0; k < 3; ++k) camera[j] += orientation[k*3+j]*delta[k];
+        float right = 0, ahead = 0, alpha = 1;
+        for (int e = 0; e < 2; ++e) {
+            const VrEye& eye = eyes[e];
+            float h = std::tan(eye.fov*0.5f);
+            float v = width > 0 ? h*eye.aspect*height/width : 0;
+            if (!(h > 0 && v > 0)) { alpha = 0; break; }
+            float axis[3] = {};
+            for (int j = 0; j < 3; ++j)
+                for (int k = 0; k < 3; ++k)
+                    axis[j] += eye.rotation[k*3+j]*(camera[k]-eye.offset[k]);
+            ahead += axis[0];
+            right -= axis[1];
+            if (axis[0] <= 0) continue;
+            float x = eye.principalX - axis[1]/(h*axis[0]);
+            float y = eye.principalY - axis[2]/(v*axis[0]);
+            float outside = std::fmax(std::fabs(x), std::fabs(y)) - visible;
+            alpha = std::fmin(alpha, std::fmax(0.0f, outside/(1-visible)));
+        }
+        float rear = std::fmax(0.0f, -ahead);
+        float length = std::hypot(right, rear);
+        if (length > 0.001f) cues[i] = {right/length, rear/length, alpha};
+    }
+}
+
+void proximityDrawEye(const VrEye* eyes, int pass, const int viewport[4]) {
+    const VrEye& eye = eyes[pass];
+    if (viewport[2] <= 0 || viewport[3] <= 0) return;
+    float tanH = std::tan(eye.fov*0.5f);
+    float tanV = tanH*eye.aspect*viewport[3]/viewport[2];
+    if (!(tanH > 0 && tanV > 0)) return;
+
+    // Construct one plane for both eyes, including headsets with canted displays.
+    float basis[9];
+    for (int col = 0; col < 3; ++col) {
+        float norm = 0;
+        for (int i = col; i < 9; i += 3) {
+            basis[i] = eyes[0].rotation[i] + eyes[1].rotation[i];
+            norm += basis[i]*basis[i];
+        }
+        if (!(norm > 0.01f)) return;
+        for (int i = col; i < 9; i += 3) basis[i] /= std::sqrt(norm);
+    }
+    auto project = [&](float right, float down) {
+        float axis[3] = {};
+        for (int i = 0; i < 3; ++i) {
+            float offset = 0.5f*(eyes[1-pass].offset[i] - eye.offset[i]);
+            float d = offset + 1.5f*(basis[3*i] - right*basis[3*i+1] - down*basis[3*i+2]);
+            for (int j = 0; j < 3; ++j) axis[j] += eye.rotation[3*i+j]*d;
+        }
+        return Vec{eye.principalX*axis[0] - axis[1]/tanH,
+                   axis[2]/tanV - eye.principalY*axis[0], axis[0]};
+    };
+
+    static GlFunctions gl;
+    static bool available = glResolve(gl) && gl.vertex4f && gl.color4f && gl.begin && gl.end &&
+        gl.getIntegerv && gl.pushAttrib && gl.popAttrib && gl.viewport && gl.matrixMode &&
+        gl.pushMatrix && gl.loadIdentity && gl.popMatrix && gl.disable && gl.enable &&
+        gl.blendFunc && gl.colorMask && gl.polygonMode;
+    if (!available) {
+        static int reports = 0;
+        if (reports++ < 2) logf("proximity: VR arrows unavailable, missing OpenGL functions");
+        return;
+    }
+    GLint mode = GL_MODELVIEW;
+    gl.getIntegerv(GL_MATRIX_MODE, &mode);
+    gl.pushAttrib(GL_ALL_ATTRIB_BITS);
+    gl.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+    gl.matrixMode(GL_PROJECTION);
+    gl.pushMatrix();
+    gl.loadIdentity();
+    gl.matrixMode(GL_MODELVIEW);
+    gl.pushMatrix();
+    gl.loadIdentity();
+    gl.disable(GL_TEXTURE_1D);
+    gl.disable(GL_TEXTURE_2D);
+    gl.disable(GL_DEPTH_TEST);
+    gl.disable(GL_ALPHA_TEST);
+    gl.disable(GL_STENCIL_TEST);
+    gl.disable(GL_SCISSOR_TEST);
+    gl.disable(GL_CULL_FACE);
+    gl.disable(GL_LIGHTING);
+    gl.disable(GL_FOG);
+    gl.disable(GL_COLOR_LOGIC_OP);
+    gl.polygonMode(GL_FRONT_AND_BACK, GL_FILL);
+    gl.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
+    gl.enable(GL_BLEND);
+    gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    drawArrows(gl, viewport[2], viewport[3], true, [&](float x, float y) {
+        Vec p = project(x,y);
+        gl.vertex4f(p.x,p.y,0,p.z);
+    });
+    gl.popMatrix();
+    gl.matrixMode(GL_PROJECTION);
+    gl.popMatrix();
+    gl.popAttrib();
+    gl.matrixMode(mode);
 }
 }  // namespace gplvr

@@ -526,6 +526,8 @@ MenuRow g_rows[] = {
      mirrorSetupAvailable},
     {"Car damage", kRowAction, kCommandDamagePage, nullptr, nullptr, nullptr, 0, 0, 0,
      "Damage or repair your car", kTabCockpit, nullptr, damageEditAvailable},
+    {"Proximity arrows", kRowToggleBool, kCommandNone, &g_options.vrProximity, nullptr, nullptr,
+     0, 0, 0, "Warn about cars alongside and behind. Arrows fade as you look toward them.", kTabCockpit},
     // vrHudMode: 0 off, 1 fixed in the car, 2 head-locked.
     {"Pribluda mode", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudMode, nullptr, 0,
      2, 1,
@@ -2249,6 +2251,7 @@ bool saveSettings() {
     writeInt("vrHudPlacementMode", g_options.vrHudPlacementMode ? 1 : 0);
     writeInt("mirrorMode", g_options.mirrorMode);
     writeInt("vrVirtualMirror", g_options.vrVirtualMirror ? 1 : 0);
+    writeInt("vrProximity", g_options.vrProximity ? 1 : 0);
     writeInt("mirrorPlayerCar", g_options.mirrorPlayerCar);
     writeFloat("mirrorDrawDistance", g_options.mirrorDrawDistance);
     writeFloat("mirrorDetailDistance", g_options.mirrorDetailDistance);
