@@ -31,15 +31,13 @@ bool preview() {
     return g_options.vr && (vrMenuEditingWidgets() || pribludaTweakActive());
 }
 
-struct Colour { float r, g, b; };
+using Colour = ProximityColour;
 constexpr Colour white{1,1,1}, dark{0.035f,0.045f,0.06f};
 
-Colour warning(const RadarContact& c) {
-    if (c.clearance < 0.25f || (c.impact >= 0 && c.impact <= 0.8f)) return {1,0.12f,0.1f};
-    if (c.impact >= 0 || c.clearance < 1.5f ||
-        (std::fabs(c.forward) <= 3 && std::fabs(c.left) <= 5)) return {1,0.5f,0.04f};
-    if (c.clearance < 4) return {1,0.88f,0.14f};
-    return {0.77f,0.8f,0.85f};
+Colour warning(const RadarContact& c, float range) {
+    float distance = distanceTo(c);
+    int band = distance <= range / 3 ? 2 : distance <= 2 * range / 3 ? 1 : 0;
+    return kProximityColours[c.warningLevel(band)];
 }
 
 // Screen coordinates in metres, right and down from the player's centre.
@@ -72,7 +70,7 @@ struct Canvas {
         if (d > range) {
             if (c.impact < 0) return;
             float x = -c.left/d, y = -c.forward/d;
-            colour(warning(c));
+            colour(warning(c, range));
             gl.begin(GL_TRIANGLES);
             vertex({x*range, y*range});
             vertex({x*(range-1)-y*0.6f, y*(range-1)+x*0.6f});
@@ -86,7 +84,7 @@ struct Canvas {
         if (length < 0.25f) return;
         float x = -c.left, y = -c.forward;
         float u = -dy/length * 0.42f, v = dx/length * 0.42f;
-        colour(warning(c), 0.48f);
+        colour(warning(c, range), 0.48f);
         gl.begin(GL_QUADS);
         vertex({x-u,y-v});
         vertex({x+u,y+v});
@@ -95,8 +93,8 @@ struct Canvas {
         gl.end();
     }
     void car(const RadarContact& c, Colour paint) const {
-        auto corner = [&](float right, float front) {
-            float r = right*c.halfWidth, f = front*c.halfLength;
+        auto& s = c.shape;
+        auto corner = [&](float r, float f) {
             vertex({-c.left + r*c.headingForward - f*c.headingLeft,
                     -c.forward - r*c.headingLeft - f*c.headingForward});
         };
@@ -108,30 +106,35 @@ struct Canvas {
         };
         gl.begin(GL_QUADS);
         colour(dark);
-        box(-0.54f,-1,0.54f,0.57f);
-        box(-0.34f,0.54f,0.34f,1);
-        for (int axle = -1; axle <= 1; axle += 2) {
-            float y = axle * 0.61f;
-            box(-1,y-0.21f,1,y+0.21f);
-        }
+        float w = s.halfWidth, shoulder = s.frontAxle.x*0.85f;
+        box(-0.54f*w,-s.rear,0.54f*w,shoulder);
+        box(-0.34f*w,shoulder-0.1f,0.34f*w,s.front);
         colour(paint);
-        box(-0.44f,-0.93f,0.44f,0.5f);
-        box(-0.24f,0.5f,0.24f,0.95f);
-        for (int axle = -1; axle <= 1; axle += 2) {
-            float y = axle * 0.61f;
-            box(-0.95f,y-0.16f,-0.66f,y+0.16f);
-            box(0.66f,y-0.16f,0.95f,y+0.16f);
-        }
+        box(-0.44f*w,0.12f-s.rear,0.44f*w,shoulder-0.1f);
+        box(-0.24f*w,shoulder-0.1f,0.24f*w,s.front-0.1f);
+        auto wheels = [&](const RadarAxle& a) {
+            colour(dark);
+            box(-a.halfTrack,a.x-0.06f,a.halfTrack,a.x+0.06f);
+            for (int sign = -1; sign <= 1; sign += 2) {
+                float x = sign*a.halfTrack, r = a.radius, t = a.halfTyre;
+                colour(dark);
+                box(x-t-0.05f,a.x-r-0.05f,x+t+0.05f,a.x+r+0.05f);
+                colour(paint);
+                box(x-t,a.x-r,x+t,a.x+r);
+            }
+        };
+        wheels(s.frontAxle);
+        wheels(s.rearAxle);
         colour(dark);
-        box(-0.24f,-0.18f,0.24f,0.1f);
+        box(-0.24f*w,-0.38f,0.24f*w,0.21f);
         gl.end();
     }
 };
 }  // namespace
 
-void radarSample(float halfLength, float halfWidth, const RadarContact* contacts, int count) {
+void radarSample(const CarFootprint& own, const RadarContact* contacts, int count) {
     if (!pribludaRadarEnabled()) return;
-    radar.own = {0,0,1,0,halfLength,halfWidth,0,-1,0,0};
+    radar.own = {0,0,1,0,own,0,-1,0,0};
     radar.cars = contacts;
     radar.count = count;
     radar.sampled = true;
@@ -172,8 +175,7 @@ bool radarDraw(const GlFunctions& gl, int width, int height) {
     if (side < 24) return false;
     float range = pribludaRadarRange();
     int count = radar.sampled ? radar.count : 0;
-    RadarContact player = radar.sampled ? radar.own : RadarContact{0,0,1,0,2.15f,0.95f,0,-1,0,0};
-    // The largest accepted footprint has half extents 2.95 x 1.41 m.
+    RadarContact player = radar.sampled ? radar.own : RadarContact{0,0,1,0,{},0,-1,0,0};
     // A fixed margin keeps the scale steady as traffic enters and leaves.
     constexpr float margin = 3.3f;
     Canvas canvas{gl, x + side*0.5f, y + side*0.5f, side*0.5f/(range + margin),
@@ -191,7 +193,7 @@ bool radarDraw(const GlFunctions& gl, int width, int height) {
     for (int i = 0; i < count; ++i) {
         auto& c = radar.cars[i];
         if (distanceTo(c) > range) continue;
-        canvas.car(c, warning(c));
+        canvas.car(c, warning(c, range));
         ++visible;
     }
     canvas.car(player, white);
