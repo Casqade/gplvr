@@ -62,7 +62,8 @@ bool pribludaElementIsRadar(int element);
 void pribludaPedalBox(int width, int height, int& x, int& y, int& w, int& h);
 extern int g_mapOrientation;
 extern int g_mapZoom;
-extern bool g_mapPositions;
+constexpr int kMapDefaultOpponents = 2;
+extern int g_mapOpponents;
 // The slider brackets fixed spans with Adaptive and Full.
 constexpr int kMapAdaptiveZoom = 0;
 constexpr int kMapMaxZoomMetres = 5000;

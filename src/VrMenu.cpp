@@ -542,8 +542,8 @@ MenuRow g_rows[] = {
     {"Map zoom", kRowNamedInt, kCommandNone, nullptr, &g_mapZoom, nullptr,
      kMapAdaptiveZoom, kMapFullZoom, 100, "Adaptive, then 100-5000 m, then Full.\nPits and recovery: zoom out to fit approaching traffic.",
      kTabCockpit, hudSetupOffered},
-    {"Map race positions", kRowToggleBool, kCommandNone, &g_mapPositions, nullptr, nullptr,
-     0, 0, 0, "Show position numbers inside map markers in live races.\nGPL's timing updates can lag an overtake.",
+    {"Map opponents", kRowNamedInt, kCommandNone, nullptr, &g_mapOpponents, nullptr,
+     0, 2, 1, "Choose regular markers or live race positions.\nNone also disables warnings and pit/recovery zoom.",
      kTabCockpit, hudSetupOffered},
     {"HUD bg opacity", kRowSliderFloat, kCommandNone, nullptr, nullptr,
      &g_options.vrHudBackdropOpacity, 0.0f, 1.0f, 0.05f, "HUD text background opacity",
@@ -1721,6 +1721,8 @@ const char* namedValue(const MenuRow& row) {
     if (row.intValue == &g_options.vrHudPlacementMode)
         return g_options.vrHudPlacementMode ? "Spherical" : "Flat";
     if (row.intValue == &g_mapOrientation) return g_mapOrientation ? "Heading-up" : "North-up";
+    if (row.intValue == &g_mapOpponents)
+        return g_mapOpponents == 0 ? "None" : g_mapOpponents == 1 ? "Markers" : "Positions";
     if (row.intValue == &g_mapZoom) {
         if (g_mapZoom == kMapAdaptiveZoom) return "Adaptive";
         if (g_mapZoom == kMapFullZoom) return "Full";
@@ -1964,7 +1966,7 @@ void resetRow(int row) {
 
     if (item.boolValue) {
         bool value = false;
-        if (item.boolValue == &g_mapPositions || defaultOf(item.boolValue, value)) setRowBool(item, value);
+        if (defaultOf(item.boolValue, value)) setRowBool(item, value);
     } else if (item.kind == kRowKey && item.intValue) {
         // A button's default is none. The default key may be another hotkey's by now, which
         // then gives it up.
@@ -1986,6 +1988,7 @@ void resetRow(int row) {
     } else if (item.intValue) {
         int value = 0;
         if (item.intValue == &g_mapOrientation) setRowInt(item, 1);
+        else if (item.intValue == &g_mapOpponents) setRowInt(item, kMapDefaultOpponents);
         else if (item.intValue == &g_mapZoom) setRowInt(item, kMapFullZoom);
         else if (defaultOf(item.intValue, value)) setRowInt(item, value);
     } else if (item.floatValue) {

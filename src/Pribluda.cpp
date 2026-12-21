@@ -25,9 +25,9 @@
 namespace gplvr {
 int g_mapOrientation = 1;
 int g_mapZoom = kMapFullZoom;
-bool g_mapPositions = false;
+int g_mapOpponents = kMapDefaultOpponents;
 namespace {
-bool savedMapPositions = false;
+int savedMapOpponents = kMapDefaultOpponents;
 int savedMapOrientation = 1;
 int savedMapZoom = kMapFullZoom;
 
@@ -195,7 +195,7 @@ constexpr const char* kDefaultLayout =
     "; X/Y position, size 1 = 30% of the shorter side.\r\n"
     "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n"
     "; 0 north-up, 1 heading-up.\r\norientationMode = 1\r\n"
-    "; 1 shows live race positions inside car markers.\r\nshowPositions = 0\r\n"
+    "; 0 = no opponents or traffic zoom, 1 = markers, 2 = markers with race positions.\r\nshowOpponents = 2\r\n"
     "; -1 adaptive (300-1500 m), 0 full circuit, 1-5000 vertical metres.\r\nscale = 0\r\n";
 
 // gplvr's own widget on the panel, the damage table (DamageOverlay.h). It is not pribluda's, so it
@@ -455,7 +455,8 @@ void loadNativeWidgets() {
     g_layout.pedals.x = mapFraction("X", 0.92, 0, 1, "gplvr_pedals");
     g_layout.pedals.y = mapFraction("Y", 0.78, -1, 1, "gplvr_pedals");
     g_layout.pedalSize = mapFraction("size", 1, 0.5, 4, "gplvr_pedals").value;
-    savedMapPositions = g_mapPositions = readInt("gplvr_map", "showPositions") == 1;
+    int opponents = readInt("gplvr_map", "showOpponents");
+    savedMapOpponents = g_mapOpponents = opponents >= 0 && opponents <= 2 ? opponents : kMapDefaultOpponents;
     savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientationMode") != 0;
     int zoom = static_cast<int>(mapFraction("scale", 0, -1, kMapMaxZoomMetres).value);
     savedMapZoom = g_mapZoom = zoom == -1 ? kMapAdaptiveZoom : zoom == 0 ? kMapFullZoom : zoom;
@@ -1590,20 +1591,21 @@ void drawOwnWidgets(const GlFunctions& gl, int width, int height) {
 
 bool pribludaSaveMapView() {
     if (savedMapOrientation == g_mapOrientation && savedMapZoom == g_mapZoom &&
-        savedMapPositions == g_mapPositions) return true;
+        savedMapOpponents == g_mapOpponents) return true;
     int written = 0, failed = 0;
     DWORD error = 0;
     char text[32];
     _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", mapZoomIniValue(g_mapZoom));
     writeValue("gplvr_map", "orientationMode", g_mapOrientation ? " 1" : " 0", written, failed, error);
-    writeValue("gplvr_map", "showPositions", g_mapPositions ? " 1" : " 0", written, failed, error);
     writeValue("gplvr_map", "scale", text, written, failed, error);
+    _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", g_mapOpponents);
+    writeValue("gplvr_map", "showOpponents", text, written, failed, error);
     if (failed) {
         logf("track map: could not save view to %s (error %lu)", g_layoutPath, error);
         return false;
     }
     savedMapOrientation = g_mapOrientation;
-    savedMapPositions = g_mapPositions;
+    savedMapOpponents = g_mapOpponents;
     savedMapZoom = g_mapZoom;
     return true;
 }

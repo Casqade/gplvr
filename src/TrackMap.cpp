@@ -836,12 +836,13 @@ void sampleSceneCars(const SceneParams* scene, bool showMap, bool arrows, bool r
 
     Standing ranks[20] = {};
     int session = -1;
-    if (live) standings(ranks, session);
+    if (live && g_mapOpponents) standings(ranks, session);
     uintptr_t viewedRecord = 0;
     float viewedSpeed = 0;
     auto now = std::chrono::steady_clock::now();
     map.count = 0;
     for (int i = 0; i < total; ++i) {
+        if (!g_mapOpponents && !records[i].viewed) continue;
         uintptr_t record = records[i].record;
         int slot = records[i].slot;
         Point p = read<Point>(record + 16);
@@ -861,16 +862,22 @@ void sampleSceneCars(const SceneParams* scene, bool showMap, bool arrows, bool r
         map.cars[map.count++] = car;
     }
     Motion motion[20] = {};
-    if (live) {
+    if (live && g_mapOpponents) {
         for (int i = 0; i < map.count; ++i) {
             const Car& car = map.cars[i];
             if (car.distance >= 0 && car.distance <= map.length) motion[i] = carMotion(car);
         }
     }
-    if (viewedRecord) updateRecovery(viewedRecord, session, viewedSpeed, motion[0].spin, live != 0, now);
-    else map.viewedRecord = 0;
+    if (!viewedRecord) map.viewedRecord = 0;
+    if (!g_mapOpponents) {
+        map.recovery = Recovery{};
+        // Adaptive zoom uses the previous car identity for speed smoothing.
+        map.recovery.record = viewedRecord;
+    } else if (viewedRecord) {
+        updateRecovery(viewedRecord, session, viewedSpeed, motion[0].spin, live != 0, now);
+    }
     map.hazardsCount = 0;
-    if (live) sampleHazards(motion);
+    if (live && g_mapOpponents) sampleHazards(motion);
     static int lastRank = -1, lastLaps = -1, rankReports = 0;
     Standing viewed = map.count && map.cars[0].viewed ? map.cars[0].standing : Standing{};
     if ((lastRank != viewed.position || lastLaps != viewed.laps) && rankReports < 40) {
@@ -1022,7 +1029,7 @@ void trackMapDrawPanel(const GlFunctions& gl, int width, int height) {
     for (int i = map.count - 1; i >= 0; --i) {
         Car car = map.cars[i];
         Point p = pixel(car.position);
-        bool label = g_mapPositions && car.standing.position;
+        bool label = g_mapOpponents == 2 && car.standing.position;
         float radius = (label ? 6.0f : car.viewed ? 4.6f : 3.0f) * unit;
         float tip = radius + (car.viewed ? 6 : 5) * unit;
         float margin = tip + 2 * unit;
@@ -1056,7 +1063,7 @@ void trackMapDrawPanel(const GlFunctions& gl, int width, int height) {
             if (hazard.incident != (pass == 0)) continue;
             Point p = pixel(hazard.point);
             if (p.x < x || p.x > x + side || p.y < y || p.y > y + side) continue;
-            float offset = (g_mapPositions ? 13 : 11) * unit;
+            float offset = (g_mapOpponents == 2 ? 13 : 11) * unit;
             p.x += p.x + offset + 7 * unit <= x + side ? offset : -offset;
             p.y += p.y - offset - 7 * unit >= y ? -offset : offset;
             bool overlap = false;
