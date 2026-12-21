@@ -428,7 +428,7 @@ void proximityPrepareEyes(const VrEye* eyes, const float origin[3], const float 
         float camera[3] = {};
         for (int j = 0; j < 3; ++j)
             for (int k = 0; k < 3; ++k) camera[j] += orientation[k*3+j]*delta[k];
-        float right = 0, ahead = 0, alpha = 1;
+        float right = 0, down = 0, ahead = 0, alpha = 1;
         for (int e = 0; e < 2; ++e) {
             const VrEye& eye = eyes[e];
             float h = std::tan(eye.fov*0.5f);
@@ -440,15 +440,20 @@ void proximityPrepareEyes(const VrEye* eyes, const float origin[3], const float 
                     axis[j] += eye.rotation[k*3+j]*(camera[k]-eye.offset[k]);
             ahead += axis[0];
             right -= axis[1];
+            down -= axis[2];
             if (axis[0] <= 0) continue;
             float x = eye.principalX - axis[1]/(h*axis[0]);
             float y = eye.principalY - axis[2]/(v*axis[0]);
             float outside = std::fmax(std::fabs(x), std::fabs(y)) - visible;
             alpha = std::fmin(alpha, std::fmax(0.0f, outside/(1-visible)));
         }
+        // Blend toward the bottom cue as the car moves behind the head.
         float rear = std::fmax(0.0f, -ahead);
-        float length = std::hypot(right, rear);
-        if (length > 0.001f) cues[i] = {right/length, rear/length, alpha};
+        float distance = std::sqrt(right*right + down*down + ahead*ahead);
+        if (distance <= 0.001f) continue;
+        down = down*(1.0f - rear/distance) + rear;
+        float length = std::hypot(right, down);
+        if (length > 0.001f) cues[i] = {right/length, down/length, alpha};
     }
 }
 
