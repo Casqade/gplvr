@@ -5,6 +5,7 @@
 #include "baked_gpl/TrackBake.h"
 #include "DamageOverlay.h"
 #include "TrackMap.h"
+#include "Proximity.h"
 #include "DataRebase.h"
 #include "DrawnMarks.h"
 #include "FlatFrames.h"
@@ -1649,8 +1650,9 @@ int __cdecl screenDisplayHook(void* surface) {
     //
     bool background = !keepDrawingWhileUnfocused() && !windowHasFocus();
 
-    // The damage table and map share a pass on the window or off-screen flat target.
+    // The damage table, map and proximity arrows share the flat overlay pass.
     drawFlatWidgets();
+    proximityEndFrame();
     trackMapEndFrame();
 
     // Every stampDraw of the frame has been issued, so anything the fast text path still has
@@ -1917,7 +1919,6 @@ void __cdecl sceneRenderHook(void* params) {
     // per half of the buffer. It returns false if it could not build the eye targets,
     // and then we render normally -- a failed stereo setup must never cost you the game.
     g_lastSceneParams = params;
-    if (!windowInFrontEnd() && pribludaMapEnabled()) trackMapSample(scene);
 
     // The HUD's twenty drawDebugText calls come AFTER this returns, inline in
     // gpl_simFrameRender, so this is where last frame's recording is dropped -- and
@@ -1955,6 +1956,12 @@ void __cdecl sceneRenderHook(void* params) {
     bool flatView = !g_options.vr && !windowInFrontEnd();
     bool cockpit = false;
     bool moved = flatView && flatCameraOffset(savedOrientation, offset, cockpit);
+    if (!windowInFrontEnd()) {
+        bool proximity = flatView && cockpit && g_options.flatProximity &&
+                         g_options.proximityOpacity > 0 && quickMenuDrivingScreenShown();
+        bool showMap = pribludaMapEnabled();
+        if (showMap || proximity) sampleSceneCars(scene, showMap, proximity);
+    }
     if (moved) {
         scene->eyeX += offset[0];
         scene->eyeY += offset[1];
@@ -2925,6 +2932,11 @@ void loadOptions(const char* fileName) {
         g_options.flatRendererType = 0;
     g_options.flatOffscreenFrame =
         GetPrivateProfileIntA("gplvr", "flatOffscreenFrame", 0, path) != 0;
+    g_options.flatProximity = GetPrivateProfileIntA("gplvr", "flatProximity", 1, path) != 0;
+    GetPrivateProfileStringA("gplvr", "proximitySize", "1.0", text, sizeof(text), path);
+    g_options.proximitySize = std::fmin(3.0f, std::fmax(0.5f, static_cast<float>(atof(text))));
+    GetPrivateProfileStringA("gplvr", "proximityOpacity", "0.85", text, sizeof(text), path);
+    g_options.proximityOpacity = std::fmin(1.0f, std::fmax(0.0f, static_cast<float>(atof(text))));
     g_options.flatDamageOverlay =
         GetPrivateProfileIntA("gplvr", "flatDamageOverlay", 1, path) != 0;
     GetPrivateProfileStringA("gplvr", "flatDamageOverlayX", "0.01", text, sizeof(text), path);
@@ -3079,6 +3091,8 @@ void loadOptions(const char* fileName) {
              : "flat world frames are drawn straight into the window");
     logf("options: flatHorizonLock=%.2f flatReplayHorizonLock=%.2f",
          g_options.flatHorizonLock, g_options.flatReplayHorizonLock);
+    logf("options: flatProximity=%d proximitySize=%.2f proximityOpacity=%.2f",
+         g_options.flatProximity, g_options.proximitySize, g_options.proximityOpacity);
     logf("options: flatDamageOverlay=%d flatDamageOverlayX=%.3f flatDamageOverlayY=%.3f "
          "flatDamageOverlaySize=%.2f (%s)",
          g_options.flatDamageOverlay ? 1 : 0, g_options.flatDamageOverlayX,

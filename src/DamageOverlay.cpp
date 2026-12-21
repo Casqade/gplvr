@@ -3,6 +3,7 @@
 #include "CodeProbe.h"
 #include "DamagePhysics.h"
 #include "TrackMap.h"
+#include "Proximity.h"
 #include "FlatTarget.h"
 #include "Hooks.h"
 #include "Log.h"
@@ -862,7 +863,7 @@ void drawFlatWidgets() {
     if (g_options.vr) return;
     static int show = pribludaReadDamageShow();
     bool damage = g_options.flatDamageOverlay && s.live && show;
-    if (!damage && !trackMapReady()) return;
+    if (!damage && !trackMapReady() && !proximityReady()) return;
     bool full = show == 2;
     GlFunctions gl;
     if (!glResolve(gl) || !glUsable(gl)) return;
@@ -910,6 +911,13 @@ void drawFlatWidgets() {
         drawTable(gl, kVrTextOverlay, left, top, 0.45f, full, w, h);
     }
     if (trackMapReady()) trackMapDrawPanel(gl, width, height);
+    if (proximityReady()) {
+        // The map restores the full viewport and leaves blending disabled.
+        plainState(gl);
+        gl.enable(GL_BLEND);
+        gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        proximityDraw(gl, width, height);
+    }
 
     gl.matrixMode(GL_MODELVIEW);
     gl.popMatrix();

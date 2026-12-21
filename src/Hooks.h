@@ -791,6 +791,10 @@ struct Options {
     // window moved to another monitor mid-race gets the frame scaled rather than cropped.
     bool flatOffscreenFrame = false;
 
+    bool  flatProximity = true;
+    float proximitySize = 1.0f;
+    float proximityOpacity = 0.85f;
+
     // Flat mode: the player car's damage table (DamageOverlay.h) over the frame while driving. X
     // and Y are its top-left corner in fractions of the frame, and Size multiplies its text, which
     // is a fiftieth of the frame's height at 1. In VR the table is a widget on the Pribluda panel

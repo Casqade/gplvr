@@ -1,4 +1,5 @@
 #include "TrackMap.h"
+#include "Proximity.h"
 
 #include "CodeProbe.h"
 #include "DataRebase.h"
@@ -774,7 +775,7 @@ void warning(const GlFunctions& gl, Point p, float unit, bool incident) {
 }
 }  // namespace
 
-void trackMapSample(const SceneParams* scene) {
+void sampleSceneCars(const SceneParams* scene, bool showMap, bool proximity) {
     map.ready = false;
     // gpl_simFrameSetup publishes a packed scene. Verify the scene and list
     // identities before reading any of its entries. Other objects share this list.
@@ -796,6 +797,21 @@ void trackMapSample(const SceneParams* scene) {
         reject("car array", cars, live);
         return;
     }
+    // The viewed car is separate at p[86]. Accept each slot once, with
+    // the back-pointer written by gpl_carLatchRenderRecord.
+    SceneCar records[20];
+    int total = 0;
+    bool seen[20] = {};
+    for (int i = -1; i < n; ++i) {
+        uintptr_t record = read<uintptr_t>(i < 0 ? base + 86 * 4 : list + i * 4);
+        uintptr_t offset = record - cars - 0x4FC;
+        if (offset >= 20 * 1544 || offset % 1544 || seen[offset / 1544]) continue;
+        if (read<uintptr_t>(record + 8) != cars + offset) continue;
+        seen[offset / 1544] = true;
+        records[total++] = {record, static_cast<int>(offset / 1544), i < 0};
+    }
+    if (proximity && live && total && records[0].viewed) proximitySample(records, total);
+    if (!showMap) return;
     int count = 0;
     auto rows = trackSegmentRows(count);
     if (!rows) {
@@ -808,9 +824,6 @@ void trackMapSample(const SceneParams* scene) {
     sampleLandmarks();
     map.sampled = true;
 
-    // The viewed car is separate at p[86]. Only accept exact render-record
-    // addresses with the matching back-pointer written by gpl_carLatchRenderRecord.
-    bool seen[20] = {};
     Standing ranks[20] = {};
     int session = -1;
     if (live) standings(ranks, session);
@@ -818,21 +831,18 @@ void trackMapSample(const SceneParams* scene) {
     float viewedSpeed = 0;
     auto now = std::chrono::steady_clock::now();
     map.count = 0;
-    for (int i = -1; i < n; ++i) {
-        uintptr_t record = read<uintptr_t>(i < 0 ? base + 86 * 4 : list + i * 4);
-        uintptr_t offset = record - cars - 0x4FC;
-        if (offset >= 20 * 1544 || offset % 1544 || seen[offset / 1544]) continue;
-        if (read<uintptr_t>(record + 8) != cars + offset) continue;
+    for (int i = 0; i < total; ++i) {
+        uintptr_t record = records[i].record;
+        int slot = records[i].slot;
         Point p = read<Point>(record + 16);
         if (!(std::fabs(p.x - map.centre.x) < map.extent &&
               std::fabs(p.y - map.centre.y) < map.extent)) continue;
-        seen[offset / 1544] = true;
         float speed = read<float>(record - 4);  // car + 0x4F8, metres per second
-        Car car = {p, {read<float>(record + 56), read<float>(record + 68)}, i < 0,
-                   live && speed >= 0 && speed < 0.5f, ranks[offset / 1544],
+        Car car = {p, {read<float>(record + 56), read<float>(record + 68)}, records[i].viewed,
+                   live && speed >= 0 && speed < 0.5f, ranks[slot],
                    read<float>(record + 12), read<float>(record + 36),
-                   live ? read<uintptr_t>(cars + offset + 780) : 0, static_cast<int>(offset / 1544)};
-        alignCrossing(offset / 1544, car, now);
+                   live ? read<uintptr_t>(cars + slot * 1544 + 780) : 0, slot};
+        alignCrossing(slot, car, now);
         if (car.viewed) {
             viewedRecord = record;
             viewedSpeed = speed;
