@@ -112,7 +112,10 @@ only and refuses any XML using a directive it does not implement.
 4. GPL's own `pribluda` load still happens if `enablepribluda.xml` is applied -- the two are
    independent sites and neither touches the other.
 
-The one assumption to confirm rather than trust: `"gplvr\gplvr.dll"` is a relative path with a
-backslash, so it resolves against the **working directory**, not the executable's folder. GPL
-reads its own data relative to the working directory, so it has to be the game folder for the
-game to run at all -- but verify it under a GEM+ launch rather than assume it.
+**Where the DLL is looked for.** `"gplvr\gplvr.dll"` is a relative path, so `LoadLibraryA` appends
+it to each directory of the standard DLL search order in turn: the **executable's own folder**
+first, then the system folders, then the working directory, then `PATH`. So it is found when
+`gplvr\gplvr.dll` sits beside the patched exe, whatever the working directory is. Under exactly
+that name, too: the loader's `[loader] dll =` key does not apply here. A patched exe that leaves
+no run folder under `gplvr\logs` found no DLL there (gplvr opens its log first thing in
+`DllMain`); a Process Monitor capture filtered on `gplvr.dll` shows every path that was tried.

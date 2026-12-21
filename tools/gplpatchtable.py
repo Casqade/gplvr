@@ -173,7 +173,7 @@ SYMBOLS = """
 45BA20 gpl_sessionBestLapSeconds
 45BD30 gpl_sessionLapCount
 45C4B0 gpl_sessionTimeSeconds
-45CA40 gpl_tickCountdownDecrement_PRIBLUDA_TAP
+45CA40 gpl_sessionClockAdvance_PRIBLUDA_TAP
 45D520 gpl_netJoinQualifyDriver
 460CF0 gpl_dlongDelta
 46AB40 gpl_svTask
