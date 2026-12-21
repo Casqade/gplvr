@@ -97,6 +97,7 @@ struct Map {
     Hazard hazards[kPosts + 20];
     int hazardsCount = 0;
     bool ready = false;
+    bool replay = false;
     bool sampled = false;
     int builds = 0;
     int lastCount = -1;
@@ -869,7 +870,7 @@ void sampleSceneCars(const SceneParams* scene, bool showMap, bool arrows, bool r
         }
     }
     if (!viewedRecord) map.viewedRecord = 0;
-    if (!g_mapOpponents) {
+    if (!live || !g_mapOpponents) {
         map.recovery = Recovery{};
         // Adaptive zoom uses the previous car identity for speed smoothing.
         map.recovery.record = viewedRecord;
@@ -888,7 +889,9 @@ void sampleSceneCars(const SceneParams* scene, bool showMap, bool arrows, bool r
              lastRank, lastLaps);
     }
     map.ready = true;
-    if (map.lastCount != map.count && map.reports < 40) {
+    bool changedScene = map.replay != !live;
+    map.replay = !live;
+    if ((changedScene || map.lastCount != map.count) && map.reports < 40) {
         ++map.reports;
         map.lastCount = map.count;
         logf("track map: %s, %d cars including %d viewed, %d scene objects",
@@ -897,6 +900,7 @@ void sampleSceneCars(const SceneParams* scene, bool showMap, bool arrows, bool r
 }
 
 bool trackMapReady() { return map.ready; }
+bool trackMapReplayReady() { return map.ready && map.replay; }
 void trackMapEndFrame() {
     if (!map.sampled) map.rows = nullptr;
     map.sampled = false;

@@ -11,6 +11,7 @@
 #include "Log.h"
 #include "Paths.h"
 #include "QuickMenu.h"
+#include "ReplayPanel.h"
 #include "HotkeyBind.h"
 #include "VrMenu.h"
 #include "presenter/Producer.h"
@@ -1558,9 +1559,10 @@ void drawWidgetSources(const GlFunctions& gl, int width, int height) {
     }
 }
 
-void drawOwnWidgets(const GlFunctions& gl, int width, int height) {
+void drawOwnWidgets(const GlFunctions& gl, int width, int height, bool replay) {
     for (int i = 0; i < kElementCount; ++i) {
         int panel = kElements[i].panel;
+        if (replay && panel != kPanelMap) continue;
         if (panel == kPanelDamage && g_damageShow) {
             clearWidget(gl);
             if (drawDamage(gl, width, height))
@@ -1678,15 +1680,16 @@ void pribludaDrawHud() {
     if (!g_options.vr) return;
     if (!g_layoutPath[0]) loadLayout();
     if (!hudLayer()) return;
-    bool bound = bind();
-    if (!quickMenuDrivingScreenShown()) return;
+    bool replay = gplReplayScreenShown();
+    if (replay ? !trackMapReplayReady() : !quickMenuDrivingScreenShown()) return;
+    bool bound = !replay && bind();
 
     bool ready = bound && *g_prib.rasterizerKind == kRasterizerRoglv2 &&
                  *g_prib.fontListsReady > 0 && inRace() &&
                  *g_prib.screenWidth > 0 && *g_prib.screenHeight > 0;
     g_pribWidgets = ready;
     if (!ready && !g_layout.present) return;
-    if (!elementSelectable(g_tweak.selected)) selectNext(1);
+    if (!replay && !elementSelectable(g_tweak.selected)) selectNext(1);
     int monitorWidth = ready ? *g_prib.screenWidth : 0;
     int monitorHeight = ready ? *g_prib.screenHeight : 0;
 
@@ -1806,17 +1809,17 @@ void pribludaDrawHud() {
         // gplvr's own widget, after pribluda's passes so it sits over them, and before the
         // outline, which is drawn round what it measured.
         if (g_options.vrHudPlacementMode) {
-            drawOwnWidgets(gl, width, height);
+            drawOwnWidgets(gl, width, height, replay);
         } else {
-            drawDamage(gl, width, height);
+            if (!replay) drawDamage(gl, width, height);
             if (g_mapShow && trackMapReady()) trackMapDrawPanel(gl, width, height);
-            if (g_pedalShow) drawPedalMeters(gl, width, height);
-            if (radarReady()) radarDraw(gl, width, height);
+            if (!replay && g_pedalShow) drawPedalMeters(gl, width, height);
+            if (!replay && radarReady()) radarDraw(gl, width, height);
         }
 
         // After the swap back, so g_panelBoxSizes holds what this draw measured.
         frameBudgetSwitch(kSpanPanelOutline);
-        if (!g_options.vrHudPlacementMode) drawTweakOutline(gl, width, height);
+        if (!replay && !g_options.vrHudPlacementMode) drawTweakOutline(gl, width, height);
         g_tweak.drawnAt = qpcNow();
         g_tweak.panelWidth = width;
         g_tweak.panelHeight = height;
@@ -1851,7 +1854,8 @@ void pribludaDrawHud() {
         g_reportedHeight = height;
         g_reportedFont = font;
         if (!ready) {
-            logf("HUD: native widgets only on %dx%d panel (Pribluda unavailable)", width, height);
+            logf("HUD: native widgets only on %dx%d panel (%s)", width, height,
+                 replay ? "replay map" : "Pribluda unavailable");
             return;
         }
         logf("pribluda: drawn onto the %dx%d HUD panel %s, font %.2f (gplvr's own; "
