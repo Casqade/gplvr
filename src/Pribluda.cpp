@@ -21,12 +21,12 @@
 
 namespace gplvr {
 int g_mapOrientation = 1;
-int g_mapZoom = 0;
+int g_mapZoom = kMapFullZoom;
 bool g_mapPositions = false;
 namespace {
 bool savedMapPositions = false;
 int savedMapOrientation = 1;
-int savedMapZoom = 0;
+int savedMapZoom = kMapFullZoom;
 
 // Offsets into pribluda.dll, read out of the IDB. There has only ever been one build of
 // this DLL -- 1.1.2.1, "Jul  3 2010 11:18:21" -- and the build-date string is checked
@@ -434,7 +434,7 @@ void loadMap() {
     savedMapPositions = g_mapPositions = readInt("gplvr_map", "positions") == 1;
     savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientation") != 0;
     int zoom = static_cast<int>(mapFraction("zoom", 0, -1, kMapMaxZoomMetres).value);
-    savedMapZoom = g_mapZoom = zoom == -1 ? kMapAdaptiveZoom : zoom;
+    savedMapZoom = g_mapZoom = zoom == -1 ? kMapAdaptiveZoom : zoom == 0 ? kMapFullZoom : zoom;
     g_layout.circuit.show = readInt("gplvr_map", "show") != 0;
     g_layout.circuit.x = mapFraction("X", 0.8, 0, 1);
     g_layout.circuit.y = mapFraction("Y", 0.05, -1, 1);
@@ -1544,7 +1544,7 @@ bool pribludaSaveMapView() {
     int written = 0, failed = 0;
     DWORD error = 0;
     char text[32];
-    _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", g_mapZoom == kMapAdaptiveZoom ? -1 : g_mapZoom);
+    _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", mapZoomIniValue(g_mapZoom));
     writeValue("gplvr_map", "zoom", text, written, failed, error);
     writeValue("gplvr_map", "orientation", g_mapOrientation ? " 1" : " 0", written, failed, error);
     writeValue("gplvr_map", "positions", g_mapPositions ? " 1" : " 0", written, failed, error);

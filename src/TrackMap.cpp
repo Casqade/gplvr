@@ -28,6 +28,7 @@ struct Car {
     Standing standing;
     float distance, lateral;
     uintptr_t body;
+    int slot;
 };
 struct Hazard {
     Point point;
@@ -49,6 +50,25 @@ struct Progress {
     float distance = 0;
     std::chrono::steady_clock::time_point sampled{}, mismatch{};
 };
+struct GapSample {
+    std::chrono::steady_clock::time_point time{};
+    float viewed = 0, other = 0;
+};
+struct Approach {
+    GapSample samples[6];
+    int count = 0, next = 0;
+    bool closing = false;
+    float seconds = 0;
+};
+struct Recovery {
+    Approach traffic[20];
+    uintptr_t record = 0;
+    int session = -1;
+    bool eligible = false, active = false, pit = false;
+    std::chrono::steady_clock::time_point pitExitUntil{};
+    float slowTime = 0, movingTime = 0, centreWeight = 0, extraSpan = 0;
+    std::chrono::steady_clock::time_point sampled{};
+};
 struct Map {
     const float* rows = nullptr;
     int segments = 0;
@@ -61,6 +81,7 @@ struct Map {
     uintptr_t viewedRecord = 0;
     Point up = {0, 1};
     float adaptiveSpan = 300;
+    Recovery recovery;
     std::chrono::steady_clock::time_point headingTime{};
     Car cars[20];
     int count = 0;
@@ -165,7 +186,7 @@ int relativeLaps(const Car& car, const Car& viewed) {
                                       (car.distance - viewed.distance) / map.length));
 }
 
-void standings(Standing (&out)[20]) {
+void standings(Standing (&out)[20], int& sessionKey) {
     uintptr_t index = rebase(0x005FCA50);
     uintptr_t types = rebase(0x005FCBD3);
     uintptr_t timing = rebase(0x00593150);
@@ -175,7 +196,10 @@ void standings(Standing (&out)[20]) {
         return;
     }
     int session = read<int>(index);
-    if (session < 0 || session >= 8 || read<short>(types + 8 * session) != 7) return;
+    if (session < 0 || session >= 8) return;
+    int type = read<short>(types + 8 * session);
+    sessionKey = session * 65536 + static_cast<unsigned short>(type);
+    if (type != 7) return;
     readLaps(timing, session, out);
     if (read<int>(index) != session) {
         for (auto& row : out) row.laps = -1;
@@ -424,7 +448,7 @@ Motion carMotion(const Car& car) {
 
 // The client publishes 127 pointers to consecutive 69-byte marshal objects.
 // The scene's packed copy has room for only the first 55 flag words.
-void sampleHazards() {
+void sampleHazards(Motion (&motion)[20]) {
     uintptr_t published = rebase(0x00615B04);
     uintptr_t posts = published ? read<uintptr_t>(published) : 0;
     uintptr_t pits = rebase(0x006C6C20);
@@ -439,12 +463,13 @@ void sampleHazards() {
         reject("marshal client records", first, posts);
         return;
     }
-    Motion motion[20] = {};
     int independent = 0;
     for (int i = 0; i < map.count; ++i) {
         auto& car = map.cars[i];
-        if (!(car.distance >= 0 && car.distance <= map.length) || inPits(car, pits, lanes)) continue;
-        motion[i] = carMotion(car);
+        if (inPits(car, pits, lanes)) {
+            motion[i] = {};
+            continue;
+        }
         if (!car.viewed && (motion[i].spin || motion[i].wrongWay))
             map.hazards[independent++] = {car.position, true};
     }
@@ -516,6 +541,148 @@ void sampleHazards() {
     }
 }
 
+float localSpan() {
+    return g_mapZoom == kMapAdaptiveZoom ? map.adaptiveSpan : float(g_mapZoom);
+}
+
+// Signed travel over a short interval, including a crossing of the timing line.
+float trackTravel(float from, float to) {
+    float delta = to - from;
+    if (delta > map.length * 0.5f) delta -= map.length;
+    if (delta < -map.length * 0.5f) delta += map.length;
+    return delta;
+}
+
+void sampleApproach(Approach& a, float viewed, float other,
+                    std::chrono::steady_clock::time_point now) {
+    // Six samples about 100 ms apart smooth stepped network updates.
+    // Allow a short burst of catch-up but discard jumps and stale history.
+    if (a.count) {
+        const GapSample& last = a.samples[(a.next + 5) % 6];
+        float dt = std::chrono::duration<float>(now - last.time).count();
+        float limit = 120 * dt + 15;
+        if (dt > 0.35f || std::fabs(trackTravel(last.viewed, viewed)) > limit ||
+            std::fabs(trackTravel(last.other, other)) > limit) {
+            a = Approach{};
+        } else if (dt < 0.09f) return;
+    }
+    a.samples[a.next] = {now, viewed, other};
+    a.next = (a.next + 1) % 6;
+    if (a.count < 6) ++a.count;
+    if (a.count < 6) return;
+
+    const GapSample& first = a.samples[a.next];
+    float elapsed = std::chrono::duration<float>(now - first.time).count();
+    float advance = trackTravel(first.other, other);
+    float gain = advance - trackTravel(first.viewed, viewed);
+    float gap = viewed - other;
+    if (gap < 0) gap += map.length;
+    a.seconds = advance > 0 && gain > 0 ? gap * elapsed / gain : 0;
+    if (gap > 750 || gap > map.length * 0.5f) a.seconds = 0;
+}
+
+// Search along the circuit, then fit the markers in world space. A hairpin
+// can put cars hundreds of metres apart on the road next to each other.
+float trafficSpan(const Car& car, float& nearestSeconds) {
+    if (!(car.distance >= 0 && car.distance <= map.length)) return 0;
+    float behind = std::fmin(750.0f, map.length * 0.5f);
+    bool heading = g_mapOrientation && map.viewedRecord;
+    Point up = heading ? map.up : Point{0, 1};
+    float span = localSpan();
+    float extent = 0;
+    bool outside = false;
+    for (int i = 1; i < map.count; ++i) {
+        const Car& other = map.cars[i];
+        if (other.standing.retired ||
+            !(other.distance >= 0 && other.distance <= map.length)) continue;
+        float gap = car.distance - other.distance;
+        if (gap < 0) gap += map.length;
+        if (gap > behind) continue;
+        Approach& a = map.recovery.traffic[other.slot];
+        a.closing = a.seconds > 0 && a.seconds < (a.closing ? 25.0f : 20.0f);
+        if (!a.closing) continue;
+        if (!nearestSeconds || a.seconds < nearestSeconds) nearestSeconds = a.seconds;
+        float dx = other.position.x - car.position.x;
+        float dy = other.position.y - car.position.y;
+        float across = std::fabs(dx * up.y - dy * up.x);
+        float along = dx * up.x + dy * up.y;
+        // Always compare with the ordinary view, including its rear quarter.
+        // Leave room for the marker at each edge.
+        if (across > 0.45f * span || along < -(heading ? 0.20f : 0.45f) * span ||
+            along > (heading ? 0.70f : 0.45f) * span) outside = true;
+        extent = std::fmax(extent, std::fmax(across, std::fabs(along)));
+    }
+    return outside ? extent * 2.25f : 0;
+}
+
+void updateRecovery(uintptr_t record, int session, float speed, bool spin, bool live,
+                    std::chrono::steady_clock::time_point now) {
+    const Car& car = map.cars[0];
+    Recovery& r = map.recovery;
+    float dt = std::chrono::duration<float>(now - r.sampled).count();
+    // A reposition can break heading continuity while the same driver is
+    // still recovering. Keep the view through brief gaps in scene samples.
+    if (record != r.record || dt > 3 || (session >= 0 && session != r.session)) {
+        r = Recovery{};
+        r.record = record;
+        dt = 0;
+    }
+    if (session >= 0) r.session = session;
+    r.sampled = now;
+    if (dt >= 0.25f) dt = 0;
+    bool local = live && g_mapZoom != kMapFullZoom;
+    // Gather history before a spin or stop. The scene list can change order.
+    if (local && car.distance >= 0 && car.distance <= map.length) {
+        for (int i = 1; i < map.count; ++i) {
+            const Car& other = map.cars[i];
+            if (other.standing.retired || !(other.distance >= 0 && other.distance <= map.length)) continue;
+            sampleApproach(r.traffic[other.slot], car.distance, other.distance, now);
+        }
+    }
+    uintptr_t pits = rebase(0x006C6C20);
+    int lanes = local && pits && writableSpan(pits, 4) ? read<int>(pits) : 0;
+    bool pit = lanes > 0 && lanes <= 32 && writableSpan(pits, lanes * 471) &&
+               inPits(car, pits, lanes);
+    // Continue checking for traffic during the merge, even at racing speed.
+    if (!local || pit) r.pitExitUntil = {};
+    else if (r.pit) r.pitExitUntil = now + std::chrono::seconds(3);
+    bool merging = now < r.pitExitUntil;
+    bool wasRecovering = r.active;
+    if (!local || pit) {
+        r.slowTime = r.movingTime = 0;
+        r.eligible = false;
+    } else {
+        r.slowTime = speed >= 0 && speed < 20 / 3.6f ? r.slowTime + dt : 0;
+        if (spin) r.eligible = true;
+        r.movingTime = r.eligible && !spin && speed > 50 / 3.6f ? r.movingTime + dt : 0;
+        if (r.movingTime >= 2) r.eligible = false;
+    }
+    float nearestSeconds = 0;
+    bool recovery = r.eligible || r.slowTime >= 0.5f;
+    float needed = pit || merging || recovery ? trafficSpan(car, nearestSeconds) : 0;
+    r.active = needed > 0;
+    if (!r.active)
+        for (auto& approach : r.traffic) approach.closing = false;
+    if (r.active && recovery) r.eligible = true;
+    bool centre = r.active;
+    float extra = std::fmax(0.0f, needed - localSpan());
+    // Reach 95% of the change in 0.5 s for centring, 0.8 s for
+    // widening and 1.2 s for the return to the selected view.
+    float anchor = centre ? 1.0f : 0.0f;
+    r.centreWeight = anchor + (r.centreWeight - anchor) * std::exp(-3 * dt / (centre ? 0.5f : 1.2f));
+    r.extraSpan = extra + (r.extraSpan - extra) * std::exp(-3 * dt / (extra > r.extraSpan ? 0.8f : 1.2f));
+    if (!local) r.centreWeight = r.extraSpan = 0;
+    static int reports = 0;
+    bool mergeEnded = !merging && r.pitExitUntil != std::chrono::steady_clock::time_point{};
+    if (mergeEnded) r.pitExitUntil = {};
+    if ((wasRecovering != r.active || pit != r.pit || mergeEnded) && reports < 60) {
+        ++reports;
+        logf("track map: recovery=%d pits=%d merging=%d speed=%.1f km/h zoom=%d traffic span=%.0f m TTC=%.1f s (0 unavailable)",
+             r.active, pit, merging, speed * 3.6f, mapZoomIniValue(g_mapZoom), needed, nearestSeconds);
+    }
+    r.pit = pit;
+}
+
 void updateMapView(uintptr_t record, Car car, float speed) {
     auto now = std::chrono::steady_clock::now();
     float dt = std::chrono::duration<float>(now - map.headingTime).count();
@@ -526,7 +693,7 @@ void updateMapView(uintptr_t record, Car car, float speed) {
     // of the approach in view during braking than during acceleration.
     float target = 300 + 16 * std::fmin(75.0f, std::fmax(0.0f, speed));
     float tau = target > map.adaptiveSpan ? 0.4f : 1.2f;
-    map.adaptiveSpan = continuous
+    map.adaptiveSpan = record == map.recovery.record && dt < 3
         ? target + (map.adaptiveSpan - target) * std::exp(-dt / tau) : target;
     Point f = car.forward;
     float length = std::sqrt(f.x * f.x + f.y * f.y);
@@ -645,7 +812,10 @@ void trackMapSample(const SceneParams* scene) {
     // addresses with the matching back-pointer written by gpl_carLatchRenderRecord.
     bool seen[20] = {};
     Standing ranks[20] = {};
-    if (live) standings(ranks);
+    int session = -1;
+    if (live) standings(ranks, session);
+    uintptr_t viewedRecord = 0;
+    float viewedSpeed = 0;
     auto now = std::chrono::steady_clock::now();
     map.count = 0;
     for (int i = -1; i < n; ++i) {
@@ -661,14 +831,26 @@ void trackMapSample(const SceneParams* scene) {
         Car car = {p, {read<float>(record + 56), read<float>(record + 68)}, i < 0,
                    live && speed >= 0 && speed < 0.5f, ranks[offset / 1544],
                    read<float>(record + 12), read<float>(record + 36),
-                   live ? read<uintptr_t>(cars + offset + 780) : 0};
+                   live ? read<uintptr_t>(cars + offset + 780) : 0, static_cast<int>(offset / 1544)};
         alignCrossing(offset / 1544, car, now);
-        if (car.viewed) updateMapView(record, car, speed);
+        if (car.viewed) {
+            viewedRecord = record;
+            viewedSpeed = speed;
+            updateMapView(record, car, speed);
+        }
         map.cars[map.count++] = car;
     }
-    if (!map.count || !map.cars[0].viewed) map.viewedRecord = 0;
+    Motion motion[20] = {};
+    if (live) {
+        for (int i = 0; i < map.count; ++i) {
+            const Car& car = map.cars[i];
+            if (car.distance >= 0 && car.distance <= map.length) motion[i] = carMotion(car);
+        }
+    }
+    if (viewedRecord) updateRecovery(viewedRecord, session, viewedSpeed, motion[0].spin, live != 0, now);
+    else map.viewedRecord = 0;
     map.hazardsCount = 0;
-    if (live) sampleHazards();
+    if (live) sampleHazards(motion);
     static int lastRank = -1, lastLaps = -1, rankReports = 0;
     Standing viewed = map.count && map.cars[0].viewed ? map.cars[0].standing : Standing{};
     if ((lastRank != viewed.position || lastLaps != viewed.laps) && rankReports < 40) {
@@ -707,16 +889,16 @@ void trackMapDraw(const GlFunctions& gl, int width, int height, int x, int y, in
         lastZoom = g_mapZoom;
         lastOrientation = g_mapOrientation;
         logf("track map: drawing %d px at %d,%d on %dx%d, orientation=%d zoom=%d",
-             side, x, y, width, height, lastOrientation, lastZoom == kMapAdaptiveZoom ? -1 : lastZoom);
+             side, x, y, width, height, lastOrientation, mapZoomIniValue(lastZoom));
     }
     bool heading = g_mapOrientation && map.viewedRecord;
-    float span = g_mapZoom == kMapAdaptiveZoom ? map.adaptiveSpan : float(g_mapZoom);
-    bool local = span > 0 && map.count && map.cars[0].viewed;
+    float span = localSpan() + map.recovery.extraSpan;
+    bool local = g_mapZoom != kMapFullZoom && map.count && map.cars[0].viewed;
     Point centre = local ? map.cars[0].position : map.centre;
     Point up = heading ? map.up : Point{0, 1};
     float scale = local ? float(side) / span :
                           side * 0.87f / (heading ? map.diameter : map.extent);
-    float anchorY = y + side * (local && heading ? 0.75f : 0.5f);
+    float anchorY = y + side * (local && heading ? 0.75f - 0.25f * map.recovery.centreWeight : 0.5f);
     // The square viewport clips both the road and partially visible markers.
     gl.viewport(x, height - y - side, side, side);
     gl.matrixMode(GL_PROJECTION);

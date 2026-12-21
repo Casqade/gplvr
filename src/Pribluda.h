@@ -55,9 +55,13 @@ bool pribludaMapEnabled();
 extern int g_mapOrientation;
 extern int g_mapZoom;
 extern bool g_mapPositions;
-// One 100 m menu step to the left of Full. Stored as -1 in the ini.
-constexpr int kMapAdaptiveZoom = -100;
+// The slider brackets fixed spans with Adaptive and Full.
+constexpr int kMapAdaptiveZoom = 0;
 constexpr int kMapMaxZoomMetres = 5000;
+constexpr int kMapFullZoom = kMapMaxZoomMetres + 100;
+inline int mapZoomIniValue(int zoom) {
+    return zoom == kMapFullZoom ? 0 : zoom == kMapAdaptiveZoom ? -1 : zoom;
+}
 bool pribludaSaveMapView();
 void pribludaMapBox(int width, int height, int& x, int& y, int& side);
 
