@@ -183,10 +183,10 @@ constexpr const char* kDefaultLayout =
     "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n"
     "\r\n[gplvr_map]\r\n"
     "; X/Y position, size 1 = 30% of the shorter side.\r\n"
-    "; orientation: 0 north-up, 1 heading-up.\r\n"
-    "; zoom: -1 adaptive (300-1500 m), 0 full circuit, 1-5000 vertical metres.\r\n"
-    "orientation = 1\r\nzoom = 0\r\npositions = 0\r\n"
-    "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n";
+    "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n"
+    "; 0 north-up, 1 heading-up.\r\norientationMode = 1\r\n"
+    "; 1 shows live race positions inside car markers.\r\nshowPositions = 0\r\n"
+    "; -1 adaptive (300-1500 m), 0 full circuit, 1-5000 vertical metres.\r\nscale = 0\r\n";
 
 // gplvr's own widget on the panel, the damage table (DamageOverlay.h). It is not pribluda's, so it
 // has no field in pribluda's config: its show flag is gplvr's, and its place is where a file
@@ -431,9 +431,9 @@ Fraction mapFraction(const char* key, double fallback, double low, double high) 
 }
 
 void loadMap() {
-    savedMapPositions = g_mapPositions = readInt("gplvr_map", "positions") == 1;
-    savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientation") != 0;
-    int zoom = static_cast<int>(mapFraction("zoom", 0, -1, kMapMaxZoomMetres).value);
+    savedMapPositions = g_mapPositions = readInt("gplvr_map", "showPositions") == 1;
+    savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientationMode") != 0;
+    int zoom = static_cast<int>(mapFraction("scale", 0, -1, kMapMaxZoomMetres).value);
     savedMapZoom = g_mapZoom = zoom == -1 ? kMapAdaptiveZoom : zoom == 0 ? kMapFullZoom : zoom;
     g_layout.circuit.show = readInt("gplvr_map", "show") != 0;
     g_layout.circuit.x = mapFraction("X", 0.8, 0, 1);
@@ -1545,9 +1545,9 @@ bool pribludaSaveMapView() {
     DWORD error = 0;
     char text[32];
     _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", mapZoomIniValue(g_mapZoom));
-    writeValue("gplvr_map", "zoom", text, written, failed, error);
-    writeValue("gplvr_map", "orientation", g_mapOrientation ? " 1" : " 0", written, failed, error);
-    writeValue("gplvr_map", "positions", g_mapPositions ? " 1" : " 0", written, failed, error);
+    writeValue("gplvr_map", "orientationMode", g_mapOrientation ? " 1" : " 0", written, failed, error);
+    writeValue("gplvr_map", "showPositions", g_mapPositions ? " 1" : " 0", written, failed, error);
+    writeValue("gplvr_map", "scale", text, written, failed, error);
     if (failed) {
         logf("track map: could not save view to %s (error %lu)", g_layoutPath, error);
         return false;
