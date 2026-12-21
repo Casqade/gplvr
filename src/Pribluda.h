@@ -65,29 +65,8 @@ inline int mapZoomIniValue(int zoom) {
 bool pribludaSaveMapView();
 void pribludaMapBox(int width, int height, int& x, int& y, int& side);
 
-// IS PRIBLUDA THERE AT ALL. Three answers and not two, because pribluda.dll is loaded by
-// gpl_rasterBegin long after gplvr attaches: until a frame has been presented, "no module"
-// means "not yet" as readily as it means "not installed", and a menu that hid its rows on
-// the first answer would hide them on every install. `kPribludaUnknown` is therefore the
-// answer to treat as yes -- offer the rows, and let them refuse the way they already do.
-//
-// It turns Absent when a run of presented frames has gone by with no pribluda.dll in the
-// process (gplc67 built without the GEM+ pribluda patch, or the 2020 demo), or when the
-// module is there and is not a build gplvr can call -- which the log has already explained.
-enum PribludaPresence {
-    kPribludaUnknown = 0,
-    kPribludaAbsent,
-    kPribludaPresent,
-};
-
-PribludaPresence pribludaPresence();
-bool pribludaDrivingState();
-
-// Draw the overlay into the HUD panel texture. Call it from the present hook, where the
-// game's GL context is current. Inert unless vr is on and vrHudMode is not 0, the game is in a
-// race, and pribluda is loaded with its font lists built. Resolution is lazy: pribluda is
-// loaded by gpl_rasterBegin long after gplvr attaches, and is absent entirely if the player
-// has not installed it.
+// Draw GPLVR widgets on the driving screen. A supported Pribluda DLL adds its
+// own widgets once its fonts are ready. Called with the game's GL context current.
 void pribludaDrawHud();
 
 // HUD tweak mode: vrHudTweakKey, the arrows and Page Up/Down, polled once a frame from the
@@ -194,7 +173,8 @@ bool pribludaElementBox(int element, float& x, float& y, float& width, float& he
 // roglv2's present -- polls its hotkeys, builds its font lists, counts the frame and then
 // calls prib_hudDraw with `call rel32` at RVA 0x119B7. gplvr points that one call at its own
 // function, which skips the monitor draw on frames presenterMonitorHudTaken() reports and
-// calls prib_hudDraw unchanged on every other. True once that redirect is in place.
-bool pribludaMonitorDrawRedirected();
+// calls prib_hudDraw unchanged on every other. Native widgets can be mirrored directly
+// when there is no Pribluda monitor overlay.
+bool hudCanMirrorToMonitor();
 
 }  // namespace gplvr

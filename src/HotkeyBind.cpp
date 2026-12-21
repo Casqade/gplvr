@@ -32,8 +32,8 @@ const HotkeyBinding kBindings[] = {
     {"vrMirrorTweakKey", "Mirror setup", &g_options.vrMirrorTweakKey, true, false, true},
     {"vrMirrorModeKey", "Mirror mode", &g_options.vrMirrorModeKey, true, false, false},
     {"vrMouseLookKey", "Mouse look", &g_options.vrMouseLookKey, true, false, false},
-    {"vrHudLayerKey", "Pribluda panel", &g_options.vrHudLayerKey, true, false, false},
-    {"vrHudTweakKey", "Pribluda layout", &g_options.vrHudTweakKey, true, false, true},
+    {"vrHudLayerKey", "HUD panel", &g_options.vrHudLayerKey, true, false, false},
+    {"vrHudTweakKey", "HUD layout", &g_options.vrHudTweakKey, true, false, true},
     // Flat-only bindings stay outside the VR menu's save and clash checks.
     {"flatCameraFovIncreaseKey", "Increase FOV", &g_options.flatCameraFovIncreaseKey, false, false, false},
     {"flatCameraFovDecreaseKey", "Decrease FOV", &g_options.flatCameraFovDecreaseKey, false, false, false},

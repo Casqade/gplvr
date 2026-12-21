@@ -8,6 +8,7 @@
 #include "DataRebase.h"
 #include "Log.h"
 #include "Paths.h"
+#include "QuickMenu.h"
 #include "HotkeyBind.h"
 #include "VrMenu.h"
 #include "presenter/Producer.h"
@@ -152,7 +153,7 @@ constexpr int kPanelAspectHeight = 9;
 // text as the shipped config/gplvr_pribluda.ini, so a reset gives back the shipped layout; keep
 // the two identical.
 constexpr const char* kDefaultLayout =
-    "; gplvr_pribluda.ini -- Pribluda layout in VR.\r\n"
+    "; gplvr_pribluda.ini -- HUD layout in VR.\r\n"
     ";\r\n"
     "; X runs from 0 (left) to 1 (right). Y runs from -1 (top) through 0 (middle)\r\n"
     "; to 1 (bottom). Existing positions occupy the lower half of the OpenXR panel.\r\n"
@@ -272,16 +273,8 @@ Binding g_prib;
 bool    g_examined = false;  // the module is tested once, not once a frame
 bool    g_reportedNoGl = false;
 
-// Whether this install has pribluda at all, settled on the render thread and read from
-// anywhere. gpl_rasterBegin loads pribluda.dll while it brings the rasterizer up, which is
-// long before the first present, so a present hook that has run and still finds no module
-// is looking at an install without it -- gplc67 without the GEM+ pribluda patch, or the
-// 2020 demo. The margin below is frames, not a guess at the load order: it costs a second
-// and it means a slow first frame cannot make the answer wrong.
-PribludaPresence g_presence = kPribludaUnknown;
-unsigned         g_presenceFrames = 0;
-
-constexpr unsigned kPresenceFrames = 60;
+// True while the optional DLL can supply widgets for the driving screen.
+bool g_pribWidgets = false;
 
 // The monitor HUD redirect: prib_sampleFps, and whether the monitor draw's call now lands in
 // pribludaMonitorDraw.
@@ -509,6 +502,7 @@ void loadLayout() {
     // The damage table, with its default place when the file predates it. Saving the layout
     // writes the section in.
     g_layout.damage.show = pribludaReadDamageShow();
+    g_damageShow = static_cast<unsigned char>(g_layout.damage.show);
     g_layout.damage.x = readFraction("gplvr_damage", "X");
     g_layout.damage.y = readFraction("gplvr_damage", "Y");
     if (!g_layout.damage.x.set) g_layout.damage.x = {true, kDamageDefaultX};
@@ -586,7 +580,7 @@ bool bind() {
             if (c && (c < 0x20 || c > 0x7E)) c = '?';
         }
         logf("pribluda: loaded, but this is not the build gplvr knows -- expected \"%s\" "
-             "at +0x%05X, found \"%s\". The HUD will stay on the monitor only.",
+             "at +0x%05X, found \"%s\". Only GPLVR widgets are available in VR.",
              kBuildDate, kRvaBuildDate, seen);
         return false;
     }
@@ -637,7 +631,7 @@ bool bind() {
          module, kRvaHudDraw, *g_prib.screenWidth, *g_prib.screenHeight,
          *g_prib.rasterizerKind, *g_prib.fontListsReady > 0 ? "built" : "not built yet");
 
-    loadLayout();
+    if (g_layout.migrateDash) loadDash();
     applyStartState();
 
     if (!patchModuleImport(module, "GetClientRect",
@@ -723,32 +717,6 @@ void suppressBarRepaint() {
          "enableLetterbox = 0, so there are no bars to repaint");
 }
 
-// Settle whether pribluda exists, called once a frame from the present hook ahead of every
-// option gate -- including vrHudMode, because the menu's own row for it has to stay
-// reachable on an install that has pribluda and has the panel switched off.
-void settlePresence() {
-    if (g_presence == kPribludaPresent) return;
-    ++g_presenceFrames;
-
-    if (g_prib.draw) {
-        g_presence = kPribludaPresent;
-        return;
-    }
-    if (GetModuleHandleA("pribluda")) {
-        // Loaded. bind() is the only thing that can say whether it is a build gplvr knows,
-        // and it has already said why in the log if it refused.
-        if (g_examined && g_presence == kPribludaUnknown) g_presence = kPribludaAbsent;
-        return;
-    }
-    if (g_presence != kPribludaUnknown || g_presenceFrames < kPresenceFrames) return;
-
-    g_presence = kPribludaAbsent;
-    logf("pribluda: not loaded -- %u frames have been presented and pribluda.dll is not in "
-         "this process, so this install does not have it. Its rows are left out of the VR "
-         "menu and the HUD panel stays empty; nothing else changes.",
-         g_presenceFrames);
-}
-
 bool inRace() {
     if (!g_prib.gameState) return false;
     uintptr_t a = rebase(kRetailStateRaceA);
@@ -781,10 +749,10 @@ void setInt(unsigned char* config, int offset, int value) {
 // pribluda's own show flag for a panel (-1 for the dash), or null before bind(). The damage
 // table's is gplvr's.
 unsigned char* liveShow(int panel) {
-    if (dashPart(panel) >= 0) return &g_dashShown[dashPart(panel)];
     if (panel == kPanelMap) return &g_mapShow;
     if (panel == kPanelDamage) return &g_damageShow;
     if (!g_prib.config) return nullptr;
+    if (dashPart(panel) >= 0) return &g_dashShown[dashPart(panel)];
     unsigned char* config = static_cast<unsigned char*>(g_prib.config);
     return config + (panel < 0 ? kOffDashShow : kPanels[panel].show);
 }
@@ -834,7 +802,6 @@ bool setLiveShow(int panel, int show) {
 // when the layout is reset. A widget without a line keeps PRIBLUDA.INI's state.
 void applyStartState() {
     if (!g_layout.present) return;
-    setLiveShow(kPanelDamage, g_layout.damage.show);
     if (!g_prib.config) return;
     char text[256] = {};
     int  used = 0;
@@ -1104,6 +1071,8 @@ bool elementShown(int element) {
 // stick moves. An element never drawn has no measured size either, so its box falls back to
 // kOutlineMinSize -- small, but the tweak mode crosses hidden ones out, which is what makes
 // it findable.
+    int panel = kElements[element].panel;
+    if (!g_pribWidgets && panel != kPanelDamage && panel != kPanelMap) return false;
 bool elementSelectable(int element) {
     Fraction* x = nullptr;
     Fraction* y = nullptr;
@@ -1268,9 +1237,9 @@ void migrateDash() {
 // True when a widget with a `show` line is not in its start state: a hotkey or the VR menu
 // switched it, which is a change to save as much as a move is.
 bool startStateChanged() {
-    for (int i = 0; i < DashCount; ++i)
+    for (int i = 0; g_pribWidgets && i < DashCount; ++i)
         if (g_dashShown[i] != g_layout.dash[i].show) return true;
-    for (int panel = 0; panel < kPanelCount; ++panel) {
+    for (int panel = 0; g_pribWidgets && panel < kPanelCount; ++panel) {
         int            show = layoutShow(panel);
         unsigned char* flag = liveShow(panel);
         if (show != kUnset && flag && (*flag ? 1 : 0) != show) return true;
@@ -1288,7 +1257,7 @@ void saveLayout() {
     int   written = 0;
     int   failed = 0;
     DWORD error = 0;
-    for (int i = 0; i < kPanelCount; ++i) {
+    for (int i = 0; g_pribWidgets && i < kPanelCount; ++i) {
         if (!g_options.vrHudPlacementMode) {
             writeFraction(kPanels[i].section, kPanels[i].xKey, g_layout.panel[i].x, written,
                           failed, error);
@@ -1308,7 +1277,7 @@ void saveLayout() {
         _snprintf_s(size, sizeof(size), _TRUNCATE, " %.2f", g_layout.mapSize);
         writeValue("gplvr_map", "size", size, written, failed, error);
     }
-    writeDash(!g_options.vrHudPlacementMode, written, failed, error);
+    if (g_pribWidgets) writeDash(!g_options.vrHudPlacementMode, written, failed, error);
     writeShow("gplvr_damage", "show", kPanelDamage, written, failed, error);
     writeShow("gplvr_map", "show", kPanelMap, written, failed, error);
     for (int i = 0; i < kElementCount; ++i) {
@@ -1586,20 +1555,21 @@ int pribludaReadDamageShow() {
 }
 
 void pribludaDrawHud() {
-    settlePresence();
     suppressBarRepaint();
-    if (!g_options.vr || hudLayer() == 0) return;
-    if (!bind()) return;
-    if (*g_prib.rasterizerKind != kRasterizerRoglv2) return;
+    if (!g_options.vr) return;
+    if (!g_layoutPath[0]) loadLayout();
+    if (!hudLayer()) return;
+    bool bound = bind();
+    if (!quickMenuDrivingScreenShown()) return;
 
-    // The display lists belong to pribluda's own first frame. Before that there is
-    // nothing to call glCallLists on, and asking would draw nothing at best.
-    if (*g_prib.fontListsReady <= 0) return;
-    if (!pribludaDrivingState()) return;
-
-    int monitorWidth = *g_prib.screenWidth;
-    int monitorHeight = *g_prib.screenHeight;
-    if (monitorWidth <= 0 || monitorHeight <= 0) return;
+    bool ready = bound && *g_prib.rasterizerKind == kRasterizerRoglv2 &&
+                 *g_prib.fontListsReady > 0 && inRace() &&
+                 *g_prib.screenWidth > 0 && *g_prib.screenHeight > 0;
+    g_pribWidgets = ready;
+    if (!ready && !g_layout.present) return;
+    if (!elementSelectable(g_tweak.selected)) selectNext(1);
+    int monitorWidth = ready ? *g_prib.screenWidth : 0;
+    int monitorHeight = ready ? *g_prib.screenHeight : 0;
 
     // pribludaUpdateInterval: ONE FRAME IN N, counted in frames rather than in hertz.
     //
@@ -1622,7 +1592,7 @@ void pribludaDrawHud() {
         !gl.disable || !gl.colorMask || !gl.clear || !gl.clearColor) {
         if (!g_reportedNoGl) {
             g_reportedNoGl = true;
-            logf("pribluda: the overlay is bound but GL did not resolve, so there is no "
+            logf("HUD: GL did not resolve, so there is no "
                  "HUD panel.");
         }
         return;
@@ -1655,62 +1625,64 @@ void pribludaDrawHud() {
                                          kPanelAspectHeight * (g_options.vrHudPlacementMode ? 1 : 2),
                                          width, height)
                      : presenterHudBegin(monitorWidth, monitorHeight, width, height);
-    float savedFont = *g_prib.fontSize;
+    float savedFont = ready ? *g_prib.fontSize : 0.0f;
     float font = savedFont;
 
     if (drawn) {
         frameBudgetSwitch(kSpanPanelDraw);
-        InterlockedExchange(&g_drawingHud, 1);
+        if (ready) {
+            InterlockedExchange(&g_drawingHud, 1);
 
-        // prib_hudDraw opens with `if (prib_repaintBars) prib_paintLetterboxBars()`: two
-        // OPAQUE black quads the full width of pribluda's screen, blackBarRatio tall, at
-        // its top and bottom, for five draws after a hotkey or a client-rect change. They
-        // repaint GPL's letterbox bars on the monitor; on the panel they are black stripes.
-        // The flag is a global rather than a config field, so it is held down for this
-        // draw and handed back to pribluda's own call, which still consumes it.
-        unsigned char savedClearBars = *g_prib.clearBars;
-        *g_prib.clearBars = 0;
+            // prib_hudDraw opens with `if (prib_repaintBars) prib_paintLetterboxBars()`: two
+            // OPAQUE black quads the full width of pribluda's screen, blackBarRatio tall, at
+            // its top and bottom, for five draws after a hotkey or a client-rect change. They
+            // repaint GPL's letterbox bars on the monitor; on the panel they are black stripes.
+            // The flag is a global rather than a config field, so it is held down for this
+            // draw and handed back to pribluda's own call, which still consumes it.
+            unsigned char savedClearBars = *g_prib.clearBars;
+            *g_prib.clearBars = 0;
 
-        // prib_hudDraw samples the fps on every call, as calls per second. The sampler's
-        // whole state goes back afterwards, so its one-second window, and the rollover at
-        // the end of it, only ever see pribluda's own call.
-        unsigned char savedFpsFirstCall = *g_prib.fps.firstCall;
-        DWORD         savedFpsWindowStart = *g_prib.fps.windowStart;
-        float         savedFpsValue = *g_prib.fps.value;
-        int           savedFpsCalls = *g_prib.fps.calls;
+            // prib_hudDraw samples the fps on every call, as calls per second. The sampler's
+            // whole state goes back afterwards, so its one-second window, and the rollover at
+            // the end of it, only ever see pribluda's own call.
+            unsigned char savedFpsFirstCall = *g_prib.fps.firstCall;
+            DWORD         savedFpsWindowStart = *g_prib.fps.windowStart;
+            float         savedFpsValue = *g_prib.fps.value;
+            int           savedFpsCalls = *g_prib.fps.calls;
 
-        swapBoxSizes();
+            swapBoxSizes();
 
-        // The font is in the units pribluda draws in: the panel's texels with the layout file,
-        // monitor pixels without it, where pribluda's monitor-sized space is mapped onto the
-        // panel. Either way it comes out the same share of the panel's width.
-        font = kPanelFontShare * static_cast<float>(g_layout.present ? width : monitorWidth);
-        *g_prib.fontSize = font;
+            // The font is in the units pribluda draws in: the panel's texels with the layout file,
+            // monitor pixels without it, where pribluda's monitor-sized space is mapped onto the
+            // panel. Either way it comes out the same share of the panel's width.
+            font = kPanelFontShare * static_cast<float>(g_layout.present ? width : monitorWidth);
+            *g_prib.fontSize = font;
 
-        if (g_layout.present) {
-            buildCopies(width, height);
-            captureDash(gl, width, height);
+            if (g_layout.present) {
+                buildCopies(width, height);
+                captureDash(gl, width, height);
+            }
+            if (g_options.vrHudPlacementMode && g_layout.present) {
+                drawWidgetSources(gl, width, height);
+            } else if (g_layout.present) {
+                drawLayout(gl, width, height);
+            } else {
+                drawPass(gl, g_prib.config, 0, 0, width, height, monitorWidth, monitorHeight);
+            }
+
+            // Put the globals back for pribluda's own call, which happens later this frame
+            // inside roglv2's present and draws the monitor.
+            *g_prib.screenWidth = monitorWidth;
+            *g_prib.screenHeight = monitorHeight;
+            *g_prib.fontSize = savedFont;
+            *g_prib.clearBars = savedClearBars;
+            *g_prib.fps.firstCall = savedFpsFirstCall;
+            *g_prib.fps.windowStart = savedFpsWindowStart;
+            *g_prib.fps.value = savedFpsValue;
+            *g_prib.fps.calls = savedFpsCalls;
+            swapBoxSizes();
+            InterlockedExchange(&g_drawingHud, 0);
         }
-        if (g_options.vrHudPlacementMode && g_layout.present) {
-            drawWidgetSources(gl, width, height);
-        } else if (g_layout.present) {
-            drawLayout(gl, width, height);
-        } else {
-            drawPass(gl, g_prib.config, 0, 0, width, height, monitorWidth, monitorHeight);
-        }
-
-        // Put the globals back for pribluda's own call, which happens later this frame
-        // inside roglv2's present and draws the monitor.
-        *g_prib.screenWidth = monitorWidth;
-        *g_prib.screenHeight = monitorHeight;
-        *g_prib.fontSize = savedFont;
-        *g_prib.clearBars = savedClearBars;
-        *g_prib.fps.firstCall = savedFpsFirstCall;
-        *g_prib.fps.windowStart = savedFpsWindowStart;
-        *g_prib.fps.value = savedFpsValue;
-        *g_prib.fps.calls = savedFpsCalls;
-        swapBoxSizes();
-        InterlockedExchange(&g_drawingHud, 0);
 
         // gplvr's own widget, after pribluda's passes so it sits over them, and before the
         // outline, which is drawn round what it measured.
@@ -1729,7 +1701,7 @@ void pribludaDrawHud() {
         g_tweak.panelHeight = height;
 
         presenterHudEnd();
-        migrateDash();
+        if (ready) migrateDash();
 
         if (!g_reportedPanelRate) {
             g_reportedPanelRate = true;
@@ -1757,6 +1729,10 @@ void pribludaDrawHud() {
         g_reportedWidth = width;
         g_reportedHeight = height;
         g_reportedFont = font;
+        if (!ready) {
+            logf("HUD: native widgets only on %dx%d panel (Pribluda unavailable)", width, height);
+            return;
+        }
         logf("pribluda: drawn onto the %dx%d HUD panel %s, font %.2f (gplvr's own; "
              "pribluda.ini's %.2f is for the %dx%d monitor and is not used in the headset)",
              width, height,
@@ -2084,9 +2060,6 @@ void pribludaTweakExit(const char* why) {
     if (g_tweak.active) exitTweak(why, false);
 }
 
-bool pribludaMonitorDrawRedirected() { return g_monitorRedirected; }
-
-PribludaPresence pribludaPresence() { return g_presence; }
-bool pribludaDrivingState() { return inRace(); }
+bool hudCanMirrorToMonitor() { return g_monitorRedirected || !g_examined; }
 
 }  // namespace gplvr

@@ -371,6 +371,7 @@ int hudIndex(int32_t index) {
 TweakRange hudElementRange(TweakAxis axis, int32_t index) {
     TweakRange range;
     const int  element = hudIndex(index);
+    if (!pribludaElementUsable(element)) return range;
     float      x = 0.0f;
     float      y = 0.0f;
 
@@ -511,7 +512,7 @@ bool applyHudElement(const TweakCommand& command) {
             }
             const int show = pribludaElementShow(element);
             if (show < 0)
-                return refuse("pribluda is not bound yet, so there is nothing to toggle");
+                return refuse("this HUD widget is unavailable");
             int next = show < pribludaElementShowMax(element) ? show + 1 : 0;
             bool changed = pribludaElementSetShow(element, next);
             if (changed) {
@@ -924,7 +925,7 @@ const TweakBinding kWidgetBindings[] = {
      "grip held: ignore sideways stick movement"},
     {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::Primary,
      TweakInputButton::Trigger, TweakAxis::Page, TweakAction::Toggle, TweakMode::Absolute, 1,
-     "trigger + A/X: take origin from pribluda, fixed or head-locked hud"},
+     "trigger + A/X: inherit HUD placement, fixed or head-locked"},
     {TweakTarget::HudElement, TweakInputAxis::StickY, TweakInputButton::None,
      TweakInputButton::Squeeze, TweakAxis::Depth, TweakAction::None, TweakMode::Rate, 1,
      "grip + stick: distance"},

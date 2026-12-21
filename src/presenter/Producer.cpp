@@ -1451,10 +1451,8 @@ void drawMonitorHud(State& state, int monitorEye) {
     // fov -- we are the compositor in the window. The menu became a quad layer for the
     // headset and would otherwise have vanished from the monitor the same day.
     //
-    // The two have DIFFERENT gates and one shared setup. The HUD's gates are about
-    // pribluda: its own monitor overlay is suppressed on the frames this one draws, so
-    // this must not draw unless that redirect is in place. None of that is true of the
-    // menu, which replaces nothing and is drawn whenever it is up.
+    // With Pribluda installed, the HUD needs its monitor redirect to avoid drawing
+    // the same widgets twice. The menu and standalone HUD have no such dependency.
     const char* common = nullptr;
     if (monitorEye == kMonitorOff)
         common = "vrMonitorEye = 0 clears the window to black";
@@ -1471,7 +1469,7 @@ void drawMonitorHud(State& state, int monitorEye) {
 
     const char* reason = common;
     if (!reason) {
-        if (!pribludaMonitorDrawRedirected())
+        if (!hudCanMirrorToMonitor())
             reason = "pribluda's monitor draw is not redirected (see the pribluda: lines)";
         else if (!live)
             reason = "no HUD panel drawn in the last 0.25 s (not in a race, or vrHudMode 0)";

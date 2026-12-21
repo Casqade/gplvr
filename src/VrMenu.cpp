@@ -296,7 +296,7 @@ enum ResetChoice {
 };
 
 const char* const kResetLabel[kResetCount] = {"Reset VR settings",     "Clear mirror presets",
-                                              "Clear camera presets",  "Reset Pribluda layout",
+                                              "Clear camera presets",  "Reset HUD layout",
                                               "Reset input bindings",  "Reset ALL",
                                               "Cancel"};
 
@@ -428,11 +428,6 @@ struct MenuRow {
     bool unusedForDriving;
 };
 
-// pribluda's rows. The overlay is a separate mod and a GEM+ patch, so an install can
-// perfectly well not have it -- the 2020 demo does not -- and six rows that cannot do
-// anything are worse than six rows missing: each one reads as a setting that is being
-// ignored.
-bool pribludaRowOffered() { return pribludaPresence() != kPribludaAbsent; }
 
 // Settings only gplvr's renderer acts on are hidden while the vanilla one draws.
 bool gplvrRendererSelected() { return rendererType() != 0; }
@@ -463,12 +458,10 @@ bool inSession() { return !windowInFrontEnd(); }
 bool mirrorSetupAvailable() {
     return inSession() && (!mirrorVanilla() || mirrorVirtual()) && mirrorConfigGlassCount() > 0;
 }
-// With Pribluda mode Off there is no panel to arrange or place, so the rows leave the page.
-bool pribludaSetupOffered() { return pribludaRowOffered() && g_options.vrHudMode != 0; }
+bool hudSetupOffered() { return g_options.vrHudMode != 0; }
 bool gplMenuFixed() { return g_options.vrGplMenuMode == 1; }
 // The debug hotkeys' rows are on the page while they are polled.
 bool debugKeysOn() { return g_options.debugKeys; }
-bool pribludaDebugKeyOffered() { return debugKeysOn() && pribludaRowOffered(); }
 // GPL bends and reads the toe of the front wheels alone.
 bool frontWheelPageOpen();
 
@@ -483,7 +476,7 @@ bool frontWheelPageOpen();
 MenuRow g_rows[] = {
     {"Save settings", kRowAction, kCommandSaveSettings, nullptr, nullptr, nullptr, 0, 0, 0,
      "Save settings to gplvr.ini and map view to gplvr_pribluda.ini\n"
-     "Pribluda state, mirror and camera presets are saved upon exiting their setup modes",
+     "HUD state, mirror and camera presets are saved upon exiting their setup modes",
      kTabNone},
     {"Reset", kRowAction, kCommandResetSettings, nullptr, nullptr, nullptr, 0, 0, 0,
      "Reset GPLVR settings to default values", kTabNone},
@@ -529,32 +522,32 @@ MenuRow g_rows[] = {
     {"Proximity arrows", kRowToggleBool, kCommandNone, &g_options.vrProximity, nullptr, nullptr,
      0, 0, 0, "Warn about cars alongside and behind. Arrows fade as you look toward them.", kTabCockpit},
     // vrHudMode: 0 off, 1 fixed in the car, 2 head-locked.
-    {"Pribluda mode", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudMode, nullptr, 0,
+    {"HUD mode", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudMode, nullptr, 0,
      2, 1,
-     "Fixed: Pribluda is drawn on a static dashboard\n"
-     "Head-locked: Pribluda is drawn in front of your eyes",
-     kTabCockpit, pribludaRowOffered},
-    {"Pribluda placement", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudPlacementMode, nullptr,
+     "Fixed: HUD is drawn on a static dashboard\n"
+     "Head-locked: HUD is drawn in front of your eyes",
+     kTabCockpit},
+    {"Widget placement", kRowNamedInt, kCommandNone, nullptr, &g_options.vrHudPlacementMode, nullptr,
      0, 1, 1, "Flat: one fixed-size panel, sharpest text.\n"
               "Spherical: widgets are placed around you,\n"
               "but text gets blurry at low VR render scale.",
-     kTabCockpit, pribludaSetupOffered},
-    {"Pribluda layout", kRowAction, kCommandHudTweak, nullptr, nullptr, nullptr, 0, 0, 0,
-     "Enter Pribluda widget layout editing mode", kTabCockpit, pribludaSetupOffered, pribludaDrivingState},
-    {"Pribluda position", kRowAction, kCommandPanelTweak, nullptr, nullptr, nullptr, 0, 0, 0,
-     "Enter Pribluda HUD position editing mode", kTabCockpit, pribludaSetupOffered, pribludaDrivingState},
+     kTabCockpit, hudSetupOffered},
+    {"HUD layout", kRowAction, kCommandHudTweak, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Enter HUD widget layout editing mode", kTabCockpit, hudSetupOffered, quickMenuDrivingScreenShown},
+    {"HUD position", kRowAction, kCommandPanelTweak, nullptr, nullptr, nullptr, 0, 0, 0,
+     "Enter HUD position editing mode", kTabCockpit, hudSetupOffered, quickMenuDrivingScreenShown},
     {"Map orientation", kRowNamedInt, kCommandNone, nullptr, &g_mapOrientation, nullptr,
      0, 1, 1, "Heading-up rotates the track with the viewed car.\nLocal view shows 75% ahead and 25% behind.",
-     kTabCockpit, pribludaSetupOffered},
+     kTabCockpit, hudSetupOffered},
     {"Map zoom", kRowNamedInt, kCommandNone, nullptr, &g_mapZoom, nullptr,
      kMapAdaptiveZoom, kMapFullZoom, 100, "Adaptive, then 100-5000 m, then Full.\nPits and recovery: zoom out to fit approaching traffic.",
-     kTabCockpit, pribludaSetupOffered},
+     kTabCockpit, hudSetupOffered},
     {"Map race positions", kRowToggleBool, kCommandNone, &g_mapPositions, nullptr, nullptr,
      0, 0, 0, "Show position numbers inside map markers in live races.\nGPL's timing updates can lag an overtake.",
-     kTabCockpit, pribludaSetupOffered},
-    {"Pribluda bg opacity", kRowSliderFloat, kCommandNone, nullptr, nullptr,
-     &g_options.vrHudBackdropOpacity, 0.0f, 1.0f, 0.05f, "Pribluda text background opacity",
-     kTabCockpit, pribludaRowOffered},
+     kTabCockpit, hudSetupOffered},
+    {"HUD bg opacity", kRowSliderFloat, kCommandNone, nullptr, nullptr,
+     &g_options.vrHudBackdropOpacity, 0.0f, 1.0f, 0.05f, "HUD text background opacity",
+     kTabCockpit},
 
     {"Frame rate lock", kRowNamedInt, kCommandNone, nullptr, &g_options.frameRate, nullptr, 0,
      2, 1,
@@ -603,9 +596,9 @@ MenuRow g_rows[] = {
      kTabPerformance, mirrorDetailDistanceRowOffered},
     {"Mirror update rate", kRowRateInt, kCommandNone, nullptr, &g_options.mirrorUpdateInterval,
      nullptr, 0, 4, 1, "Render mirrors every Nth frame", kTabPerformance},
-    {"Pribluda update rate", kRowRateInt, kCommandNone, nullptr,
-     &g_options.pribludaUpdateInterval, nullptr, 1, 4, 1, "Render Pribluda every Nth frame",
-     kTabPerformance, pribludaRowOffered},
+    {"HUD update rate", kRowRateInt, kCommandNone, nullptr,
+     &g_options.pribludaUpdateInterval, nullptr, 1, 4, 1, "Render HUD every Nth frame",
+     kTabPerformance},
 
     {"GPL text scale", kRowChoiceInt, kCommandNone, nullptr, &g_options.vrGplTextScale,
      nullptr, 1, 4, 1, "Size of GPL in-race text popups", kTabDisplay},
@@ -646,7 +639,7 @@ MenuRow g_rows[] = {
      &g_options.vrQuickMenuHold, 0, 1, 0.05f, "Hold trigger this long to open quick actions menu.",
      kTabControls, nullptr, nullptr, kSubtabTiming},
     {"Widget drag grip (s)", kRowSliderFloat, kCommandNone, nullptr, nullptr,
-     &g_options.vrWidgetDragHold, 0, 1, 0.05f, "Hold grip this long to drag a widget in Pribluda layout editing mode.",
+     &g_options.vrWidgetDragHold, 0, 1, 0.05f, "Hold grip this long to drag a widget in HUD layout editing mode.",
      kTabControls, nullptr, nullptr, kSubtabTiming},
     {"VR menu", kRowKey, kCommandNone, nullptr, &g_options.vrMenuKey, nullptr, 0, 0, 0,
      "Shortcut for opening VR menu: Ctrl+key/button", kTabControls},
@@ -680,7 +673,7 @@ MenuRow g_rows[] = {
      kTabControls},
     {"Debug hotkeys", kRowToggleBool, kCommandNone, &g_options.debugKeys, nullptr, nullptr, 0, 0,
      0,
-     "Hotkeys for debugging: mirror and Pribluda setup, mirror mode, mouse look",
+     "Hotkeys for debugging: mirror and HUD setup, mirror mode, mouse look",
      kTabControls, nullptr, nullptr, kSubtabDebug},
     {"Mirror setup", kRowKey, kCommandNone, nullptr, &g_options.vrMirrorTweakKey, nullptr, 0, 0,
      0, "Enters and leaves keyboard mirror setup, saving the aim", kTabControls, debugKeysOn,
@@ -690,12 +683,12 @@ MenuRow g_rows[] = {
     {"Mouse look", kRowKey, kCommandNone, nullptr, &g_options.vrMouseLookKey, nullptr, 0, 0, 0,
      "Switches mouse look on and off; head tracking stops while it's active", kTabControls,
      debugKeysOn, nullptr, kSubtabDebug},
-    {"Pribluda panel", kRowKey, kCommandNone, nullptr, &g_options.vrHudLayerKey, nullptr, 0, 0, 0,
-     "Switches Pribluda between fixed and head-locked mode", kTabControls, pribludaDebugKeyOffered,
+    {"HUD panel", kRowKey, kCommandNone, nullptr, &g_options.vrHudLayerKey, nullptr, 0, 0, 0,
+     "Switches HUD between fixed and head-locked mode", kTabControls, debugKeysOn,
      nullptr, kSubtabDebug},
-    {"Pribluda layout", kRowKey, kCommandNone, nullptr, &g_options.vrHudTweakKey, nullptr, 0, 0,
-     0, "Enters and leaves keyboard Pribluda layout editing, saving the layout", kTabControls,
-     pribludaDebugKeyOffered, nullptr, kSubtabDebug},
+    {"HUD layout", kRowKey, kCommandNone, nullptr, &g_options.vrHudTweakKey, nullptr, 0, 0,
+     0, "Enters and leaves keyboard HUD layout editing, saving the layout", kTabControls,
+     debugKeysOn, nullptr, kSubtabDebug},
 
     // The Car damage page. What a row's help promises is what report 114 found GPL doing with the
     // value, and the ones nothing in the car reads say so.
@@ -1514,7 +1507,7 @@ Surface drawnSurface() {
 // layer drawn over that panel has to be published with, in that same space.
 const Options& optionDefaults();
 
-// WHERE A TWEAK MODE'S QUAD HANGS. Pribluda layout and Pribluda position put it ON the HUD
+// WHERE A TWEAK MODE'S QUAD HANGS. HUD layout and HUD position put it ON the HUD
 // panel, wherever it is and however big; mirror setup hangs it where the fixed panel hangs by
 // default (vrHudSeat as shipped, whatever the driver has moved theirs to), so all three read the
 // same way: big, below the eyes and turned up toward them, clear of the glasses. The texel size
@@ -2115,8 +2108,8 @@ void runCommand(int command) {
             enterMode(Mode::MirrorTweak, g_state.hand);
             break;
         case kCommandHudTweak:
-            if (!pribludaDrivingState()) {
-                notice("Pribluda can only be edited while driving");
+            if (!quickMenuDrivingScreenShown()) {
+                notice("HUD can only be edited while driving");
                 break;
             }
             if (pribludaTweakActive()) {
@@ -2127,8 +2120,8 @@ void runCommand(int command) {
             enterMode(Mode::HudTweak, g_state.hand);
             break;
         case kCommandPanelTweak:
-            if (!pribludaDrivingState()) {
-                notice("Pribluda can only be edited while driving");
+            if (!quickMenuDrivingScreenShown()) {
+                notice("HUD can only be edited while driving");
                 break;
             }
             enterMode(Mode::PanelTweak, g_state.hand);
@@ -2860,15 +2853,15 @@ void tweakSummary(Mode mode, char* out, size_t size) {
                 _snprintf_s(out, size, _TRUNCATE, "%s%s  %+.0f/%+.0f deg  %+.2fm  %.2fx  %s",
                             pribludaElementName(element), show ? suffix : " (off)",
                             p.yaw, p.pitch, p.depth, p.scale,
-                            p.space == 1 ? "fixed" : p.space == 2 ? "head-locked" : "pribluda");
+                            p.space == 1 ? "fixed" : p.space == 2 ? "head-locked" : "inherit");
                 break;
             }
-            _snprintf_s(out, size, _TRUNCATE, "Pribluda layout: %s%s",
+            _snprintf_s(out, size, _TRUNCATE, "HUD layout: %s%s",
                         pribludaElementName(element), suffix);
             break;
         }
         case Mode::PanelTweak:
-            _snprintf_s(out, size, _TRUNCATE, "Pribluda position");
+            _snprintf_s(out, size, _TRUNCATE, "HUD position");
             break;
         // The direction the stick moves, and how far it is from where GPL put the eyes: the
         // world shifting says which way, but not that a value is left over on another axis.
@@ -3122,8 +3115,8 @@ const char* const kConfirmLabel[kConfirmCount] = {"Yes", "No", "Cancel"};
 const char* modeName(Mode mode) {
     switch (mode) {
         case Mode::MirrorTweak: return "mirror preset";
-        case Mode::HudTweak: return "Pribluda layout";
-        case Mode::PanelTweak: return "Pribluda position";
+        case Mode::HudTweak: return "HUD layout";
+        case Mode::PanelTweak: return "HUD position";
         case Mode::CameraTweak: return "camera position";
         default: return "the menu";
     }
@@ -3172,7 +3165,7 @@ void answerReset(int choice) {
     int  written = 0;
 
     // The key and button rows are Reset input bindings'; Reset VR settings leaves them. Saved
-    // at once, like the mirror presets and the Pribluda layout below, so every choice in this
+    // at once, like the mirror presets and the HUD layout below, so every choice in this
     // dialog leaves its file as the notice says.
     bool bindings = all || choice == kResetBindings;
     if (bindings)
@@ -3225,7 +3218,7 @@ void answerReset(int choice) {
     if (all || choice == kResetPribluda) {
         bool ok = pribludaResetLayout();
         written += _snprintf_s(done + written, sizeof(done) - written, _TRUNCATE, "%s%s",
-                               written ? ", " : "", ok ? "Pribluda layout" : "PRIBLUDA FAILED");
+                               written ? ", " : "", ok ? "HUD layout" : "HUD FAILED");
     }
 
     char text[256] = {};
@@ -3993,7 +3986,7 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
                 add("%s: move widget around you", stick);
                 add("%s + %s: change distance", grip, stick);
                 add("%s + %s: resize widget", trigger, stick);
-                add("%s + %s: take origin from pribluda / fixed / head-locked hud", trigger, controlName(kInputPrimary));
+                add("%s + %s: take origin from HUD / fixed / head-locked hud", trigger, controlName(kInputPrimary));
                 add("%s: next widget", controlName(kInputPrimary));
                 add("%s: cycle visibility", controlName(kInputSecondary));
                 add("%s click: reset widget placement", stick);
@@ -4429,7 +4422,6 @@ void drawCanvasContent(const GlFunctions& gl, int width, int height) {
     drawHelpBlock(gl, block, kVrTextSmall, kHelpMargin, h - footer + 6.0f);
 
     const float labelX = w * 0.05f;
-    // The longest label is "Pribluda update rate", which ran into the value column at 0.40.
     // The value column sits just left of the slider track rather than being measured against
     // any one label, so a longer label added later still has somewhere to stop.
     const float valueX = w * 0.48f;
