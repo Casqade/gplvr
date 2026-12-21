@@ -1958,11 +1958,12 @@ void __cdecl sceneRenderHook(void* params) {
     bool cockpit = false;
     bool moved = flatView && flatCameraOffset(savedOrientation, offset, cockpit);
     if (!windowInFrontEnd()) {
-        bool proximity = flatView ? cockpit && g_options.flatProximity :
-                                    g_options.vrProximity && stereoCockpitCamera();
-        proximity = proximity && g_options.proximityOpacity > 0 && quickMenuDrivingScreenShown();
+        bool driving = (flatView ? cockpit : stereoCockpitCamera()) && quickMenuDrivingScreenShown();
+        bool arrows = driving && g_options.proximityOpacity > 0 &&
+                      (flatView ? g_options.flatProximity : g_options.vrProximity);
         bool showMap = pribludaMapEnabled();
-        if (showMap || proximity) sampleSceneCars(scene, showMap, proximity);
+        bool radar = driving && pribludaRadarEnabled();
+        if (showMap || arrows || radar) sampleSceneCars(scene, showMap, arrows, radar);
     }
     if (moved) {
         scene->eyeX += offset[0];

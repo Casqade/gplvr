@@ -784,7 +784,7 @@ void warning(const GlFunctions& gl, Point p, float unit, bool incident) {
 }
 }  // namespace
 
-void sampleSceneCars(const SceneParams* scene, bool showMap, bool proximity) {
+void sampleSceneCars(const SceneParams* scene, bool showMap, bool arrows, bool radar) {
     map.ready = false;
     // gpl_simFrameSetup publishes a packed scene. Verify the scene and list
     // identities before reading any of its entries. Other objects share this list.
@@ -819,7 +819,8 @@ void sampleSceneCars(const SceneParams* scene, bool showMap, bool proximity) {
         seen[offset / 1544] = true;
         records[total++] = {record, static_cast<int>(offset / 1544), i < 0};
     }
-    if (proximity && live && total && records[0].viewed) proximitySample(records, total);
+    if ((arrows || radar) && live && total && records[0].viewed)
+        proximitySample(records, total, arrows);
     if (!showMap) return;
     int count = 0;
     auto rows = trackSegmentRows(count);

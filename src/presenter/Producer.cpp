@@ -87,7 +87,7 @@ struct State {
     int              hudHeight = 0;
     GLuint           hudTexture = 0;
     GLuint           hudFramebuffer = 0;
-    WidgetImage      widgets[16];
+    WidgetImage      widgets[kHudWidgetCapacity];
     GLuint           widgetFramebuffer = 0;
     bool             separateHud = false;
     bool             widgetsInFrame = false;
@@ -1375,7 +1375,7 @@ void drawStereoWidgets(State& state) {
     gl.texEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
     int selected = vrMenuEditingWidgets() || pribludaTweakActive() ? pribludaElementSelected() : -1;
     int drawn = 0;
-    for (int i = 0; i < pribludaElementCount() && i < 16; ++i) {
+    for (int i = 0; i < pribludaElementCount() && i < kHudWidgetCapacity; ++i) {
         auto& image = state.widgets[i];
         if (!image.ready && i != selected) continue;
         bool seat = false;
@@ -2521,14 +2521,14 @@ bool presenterHudBegin(int aspectWidth, int aspectHeight, int& width, int& heigh
 bool presenterWidgetCorners(int element, bool& seat, float corners[4][3]) {
     auto& s = g_state;
     if (!s.separateHud || !s.block || !s.hudWidth || !s.hudHeight || !hudLayer() ||
-        !pribludaPanelLive() || element < 0 || element >= 16 ||
+        !pribludaPanelLive() || element < 0 || element >= kHudWidgetCapacity ||
         (!s.widgets[element].ready && element != pribludaElementSelected())) return false;
     return widgetCorners(s, element, seat, corners);
 }
 
 void presenterCaptureWidget(int element, int x, int y, int width, int height) {
     State& s = g_state;
-    if (!s.hudBound || element < 0 || element >= 16 ||
+    if (!s.hudBound || element < 0 || element >= kHudWidgetCapacity ||
         width <= 0 || height <= 0 || x < 0 || y < 0 ||
         width > s.hudWidth - x || height > s.hudHeight - y) {
         if (s.widgetErrors++ < 5)
@@ -2583,7 +2583,7 @@ void presenterCaptureWidget(int element, int x, int y, int width, int height) {
 // Composite a cropped, premultiplied widget back onto the OpenXR panel.
 void presenterDrawHudWidget(int element, int x, int y, int width, int height) {
     State& s = g_state;
-    if (!s.hudBound || element < 0 || element >= 16 || !s.widgets[element].ready) return;
+    if (!s.hudBound || element < 0 || element >= kHudWidgetCapacity || !s.widgets[element].ready) return;
     auto& gl = s.gl;
     if (!gl.texCoord2f || !gl.texEnvi || !gl.blendFunc || !gl.begin || !gl.end ||
         !gl.vertex2f || !gl.ortho || !gl.loadIdentity || !gl.enable) {

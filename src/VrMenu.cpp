@@ -2846,7 +2846,9 @@ void tweakSummary(Mode mode, char* out, size_t size) {
             int element = pribludaElementSelected();
             int show = pribludaElementShow(element);
             const char* suffix = "";
-            if (pribludaElementShowMax(element) == 2)
+            if (pribludaElementIsRadar(element))
+                suffix = show == 2 ? " (always)" : (show ? " (auto)" : " (off)");
+            else if (pribludaElementShowMax(element) == 2)
                 suffix = show == 2 ? " (full)" : (show ? " (driving)" : " (off)");
             if (g_options.vrHudPlacementMode) {
                 auto p = pribludaWidgetPose(element);
@@ -3998,7 +4000,9 @@ void buildHelpBlock(HelpBlock& block, int slot, float width) {
             add("%s: move the selected widget", stick);
             add("%s click: reset selected widget state", stick);
             add("%s: cycle between widgets", controlName(kInputPrimary));
-            if (pribludaElementShowMax(pribludaElementSelected()) == 2)
+            if (pribludaElementIsRadar(pribludaElementSelected()))
+                add("%s: cycle radar (off / auto / always)", controlName(kInputSecondary));
+            else if (pribludaElementShowMax(pribludaElementSelected()) == 2)
                 add("%s: cycle damage display (off / driving / full)", controlName(kInputSecondary));
             else
                 add("%s: hide/show the selected widget", controlName(kInputSecondary));

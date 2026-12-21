@@ -516,8 +516,10 @@ bool applyHudElement(const TweakCommand& command) {
             int next = show < pribludaElementShowMax(element) ? show + 1 : 0;
             bool changed = pribludaElementSetShow(element, next);
             if (changed) {
-                logf("tweak: HUD element '%s' is now %s", pribludaElementName(element),
-                     next == 2 ? "full" : (next ? "shown" : "hidden"));
+                const char* label = next == 2 ? "full" : (next ? "shown" : "hidden");
+                if (pribludaElementIsRadar(element) && next)
+                    label = next == 2 ? "always" : "automatic";
+                logf("tweak: HUD element '%s' is now %s", pribludaElementName(element), label);
                 clearRefusal();
             }
             return changed;
@@ -984,7 +986,7 @@ const TweakBinding kHudElementBindings[] = {
      1.0f, "A or X: select the next readout"},
     {TweakTarget::HudElement, TweakInputAxis::None, TweakInputButton::Secondary,
      TweakInputButton::None, TweakAxis::Show, TweakAction::Toggle, TweakMode::Absolute,
-     1.0f, "B or Y: hide or show the selected readout, or cycle damage off / driving / full"},
+     1.0f, "B or Y: cycle the selected widget's display modes"},
 };
 
 const TweakBinding kHudPanelBindings[] = {

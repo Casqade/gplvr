@@ -7,6 +7,7 @@
 #include "PedalMeters.h"
 #include "Pribluda.h"
 #include "Proximity.h"
+#include "ProximityRadar.h"
 #include "QuickMenu.h"
 #include "TrackMap.h"
 
@@ -64,7 +65,7 @@ void drawFlatWidgets() {
     static int show = pribludaReadDamageShow();
     bool damage = show && damageOverlayFlatReady();
     bool pedals = quickMenuDrivingScreenShown() && pribludaPedalsEnabled();
-    if (!damage && !pedals && !trackMapReady() && !proximityReady()) return;
+    if (!damage && !pedals && !trackMapReady() && !radarReady() && !proximityReady()) return;
     GlFunctions gl;
     if (!glResolve(gl) || !hudGlUsable(gl)) return;
 
@@ -95,6 +96,7 @@ void drawFlatWidgets() {
     if (damage) damageOverlayDrawFlat(gl, width, height, show == 2);
     if (trackMapReady()) trackMapDrawPanel(gl, width, height);
     if (pedals) drawPedalMeters(gl, width, height);
+    if (radarReady()) radarDraw(gl, width, height);
     if (proximityReady()) {
         // The map restores the full viewport and leaves blending disabled.
         plainState(gl);

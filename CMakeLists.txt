@@ -104,6 +104,7 @@ else()
         src/PedalMeters.cpp
         src/TrackMap.cpp
         src/Proximity.cpp
+        src/ProximityRadar.cpp
         src/DamagePhysics.cpp
         src/DataRebase.cpp
         src/Discovery.cpp

@@ -1,4 +1,5 @@
 #include "Proximity.h"
+#include "ProximityRadar.h"
 #include "CodeProbe.h"
 #include "GlInterop.h"
 #include "Hooks.h"
@@ -32,6 +33,8 @@ Cue cues[20];
 float radiusX, radiusY;
 History history[20];
 Arrow arrows[20];
+RadarContact contacts[20];
+int contactCount = 0;
 int arrowCount = 0, driver = -1;
 bool sampled = false;
 
@@ -162,7 +165,7 @@ float predict(Vec p, Vec v, Vec forward, Size own, Size other, float& clearance)
 }
 
 void consider(const Layout& layout, const Pose& own, Size size, const SceneCar& car,
-              Clock::time_point now) {
+              Clock::time_point now, bool arrowsEnabled) {
     Pose other;
     History& h = history[car.slot];
     if (!pose(car.record, other)) { h.count = 0; return; }
@@ -171,15 +174,20 @@ void consider(const Layout& layout, const Pose& own, Size size, const SceneCar& 
     Vec worldSpeed = {};
     bool measured = velocity(h, d, now, worldSpeed);
     Vec p = local(own, d);
-    // X is forward, Y is left. Include a small tolerance for abreast cars.
-    if (p.x > 0.5f || std::fabs(p.z) > 1.6f) return;
+    if (std::fabs(p.z) > 1.6f) return;
     Vec f = local(own, other.forward);
     float norm = std::sqrt(f.x*f.x + f.y*f.y);
     if (norm < 0.2f) return;
     f = {f.x/norm, f.y/norm, 0};
     float clearance = 0;
-    float hit = predict(p, local(own,worldSpeed), f, size, footprint(layout,car), clearance);
+    Vec speed = local(own, worldSpeed);
+    Size otherSize = footprint(layout, car);
+    float hit = predict(p, speed, f, size, otherSize, clearance);
     bool predicted = measured && hit >= 0;
+    contacts[contactCount++] = {p.x, p.y, f.x, f.y, otherSize.length, otherSize.width, clearance,
+                                predicted ? hit : -1, predicted ? speed.x * hit : 0,
+                                predicted ? speed.y * hit : 0};
+    if (!arrowsEnabled || p.x > 0.5f) return;
     float side = std::fabs(p.y);
     bool nearby = side <= 5 && p.x >= (side < 1.9f ? -15 : -10);
     if (!nearby && !predicted) return;
@@ -208,9 +216,10 @@ void resetHistory() {
 }
 }  // namespace
 
-void proximitySample(const SceneCar* cars, int count) {
+void proximitySample(const SceneCar* cars, int count, bool arrowsEnabled) {
     static Layout layout;
     arrowCount = 0;
+    contactCount = 0;
     if (!layout.player) return;
     int player = read<int>(layout.player);
     if (player != cars[0].slot) {
@@ -233,14 +242,16 @@ void proximitySample(const SceneCar* cars, int count) {
     bool seen[20] = {};
     for (int i = 1; i < count; ++i) {
         seen[cars[i].slot] = true;
-        consider(layout, own, size, cars[i], now);
+        consider(layout, own, size, cars[i], now, arrowsEnabled);
     }
     for (int i = 0; i < 20; ++i) if (!seen[i]) history[i].count = 0;
+    radarSample(size.length, size.width, contacts, contactCount);
 }
 
 bool proximityReady() { return arrowCount > 0; }
 
 void proximityEndFrame() {
+    radarEndFrame();
     if (!sampled) resetHistory();
     sampled = false;
     arrowCount = 0;
