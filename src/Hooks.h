@@ -101,6 +101,7 @@ struct Options {
     // (0), or as GPL's own mirror camera sees it (-1). Its place, size and aim are per car, in
     // gplvr_mirrors.ini. "Virtual mirror" in the VR menu. VR only.
     bool vrVirtualMirror = false;
+    bool flatVirtualMirror = false;
 
     // kMirrorPerGlass: the viewed car's own body in each glass (MirrorOwnCar.h), unless that glass's
     // preset leaves it out (MirrorAim::carReflection). One more car in every mirror render; the

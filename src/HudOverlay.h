@@ -10,6 +10,6 @@ void hudProjection(const GlFunctions& gl, int width, int height);
 void hudQuad(const GlFunctions& gl, float x0, float y0, float x1, float y1);
 
 // One saved GL state for all flat widgets.
-void drawFlatWidgets();
+void drawFlatWidgets(bool mirror);
 
 }  // namespace gplvr

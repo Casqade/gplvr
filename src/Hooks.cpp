@@ -160,6 +160,7 @@ const char* mirrorModeText(int mode) {
 bool      g_stereoRenderedFrame = false;
 // Set by the scene hook when GPL's own single render ran instead: one image over the buffer.
 bool      g_monoSceneThisFrame = false;
+bool      g_flatMirrorThisFrame = false;
 // Whether the off-screen buffer still holds the last stereo pair as it was published: set by a
 // published pair, cleared by anything mono that reaches the buffer (a mono render, GPL's static,
 // the front end). What a race frame without a world render is held on.
@@ -1652,7 +1653,8 @@ int __cdecl screenDisplayHook(void* surface) {
     bool background = !keepDrawingWhileUnfocused() && !windowHasFocus();
 
     // All flat HUD widgets share one overlay pass.
-    drawFlatWidgets();
+    drawFlatWidgets(g_flatMirrorThisFrame);
+    g_flatMirrorThisFrame = false;
     trackMapEndFrame();
 
     // Every stampDraw of the frame has been issued, so anything the fast text path still has
@@ -1957,6 +1959,8 @@ void __cdecl sceneRenderHook(void* params) {
     bool flatView = !g_options.vr && !windowInFrontEnd();
     bool cockpit = false;
     bool moved = flatView && flatCameraOffset(savedOrientation, offset, cockpit);
+    g_flatMirrorThisFrame = flatView && cockpit && g_options.flatVirtualMirror &&
+                            quickMenuDrivingScreenShown();
     if (!windowInFrontEnd()) {
         bool driving = (flatView ? cockpit : stereoCockpitCamera()) && quickMenuDrivingScreenShown();
         bool arrows = driving && g_options.proximityOpacity > 0 &&
@@ -2633,6 +2637,9 @@ void loadOptions(const char* fileName) {
     if (g_options.mirrorMode < kMirrorVanilla ||
         g_options.mirrorMode > kMirrorPerGlass)
         g_options.mirrorMode = kMirrorPerGlass;
+    g_options.flatVirtualMirror =
+        GetPrivateProfileIntA("gplvr", "flatVirtualMirror", 0, path) != 0;
+    logf("options: flatVirtualMirror=%d", g_options.flatVirtualMirror ? 1 : 0);
     g_options.vrVirtualMirror =
         GetPrivateProfileIntA("gplvr", "vrVirtualMirror", 0, path) != 0;
     logf("options: vrVirtualMirror=%d (%s)", g_options.vrVirtualMirror ? 1 : 0,

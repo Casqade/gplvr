@@ -866,6 +866,12 @@ void group(Walk& walk, MirrorSurfaceSet& out) {
 
 }  // namespace
 
+uint32_t mirrorGeometryMip() {
+    uintptr_t slot = rebase(kRetailMirrorMip);
+    uint32_t mip = 0;
+    return slot && readWord(slot, mip) ? mip : 0;
+}
+
 bool mirrorGeometryDerive(int team, MirrorSurfaceSet& out) {
     out = MirrorSurfaceSet{};
     uintptr_t record = carTeamRecord(team);

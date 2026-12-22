@@ -4,6 +4,9 @@
 #include "FlatTarget.h"
 #include "Hooks.h"
 #include "MenuScale.h"
+#include "MirrorGeometry.h"
+#include "RenderTarget.h"
+#include "Log.h"
 #include "PedalMeters.h"
 #include "Pribluda.h"
 #include "Proximity.h"
@@ -29,6 +32,64 @@ void plainState(const GlFunctions& gl) {
     gl.disable(GL_LINE_STIPPLE);
     if (gl.polygonMode) gl.polygonMode(GL_FRONT_AND_BACK, GL_FILL);
     gl.colorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+}
+
+void drawFlatMirror(const GlFunctions& gl, int width, int height) {
+    uint32_t mip = mirrorGeometryMip();
+    bool flip = false;
+    GLuint texture = rasterMipGlTexture(static_cast<int>(mip), flip);
+    const char* reason = nullptr;
+    if (!mip) reason = "no live mirror.mip handle";
+    else if (!texture || !flip) reason = "missing GL texture or mirror T flip";
+    else if (!gl.bindTexture || !gl.texCoord2f || !gl.texEnvi || !gl.getTexLevelParameteriv)
+        reason = "missing GL texture functions";
+
+    GLint w = 0, h = 0;
+    if (!reason) {
+        gl.bindTexture(GL_TEXTURE_2D, texture);
+        GLint bound = 0;
+        gl.getIntegerv(GL_TEXTURE_BINDING_2D, &bound);
+        gl.getTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &w);
+        gl.getTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &h);
+        if (static_cast<GLuint>(bound) != texture || w <= 0 || h <= 0)
+            reason = "mirror texture failed binding or size check";
+    }
+    static GLuint last = 0;
+    static const char* previous = nullptr;
+    static int reports = 0;
+    if ((last != texture || previous != reason) && reports < 12) {
+        logf("flat virtual mirror: %s (mip %u, texture %u, %dx%d)",
+             reason ? reason : "using GPL rear view", mip, texture, w, h);
+        ++reports;
+    }
+    last = texture;
+    previous = reason;
+    if (reason) return;
+
+    // Size from height keeps the glass on the centre monitor of a wide desktop.
+    float span = height * 0.55f;
+    if (span > width * 0.6f) span = width * 0.6f;
+    float left = (width - span) * 0.5f, right = left + span;
+    float top = height * 0.025f, bottom = top + span * 0.25f;
+    float rim = span * 0.008f;
+    gl.disable(GL_BLEND);
+    gl.color4f(0.03f, 0.03f, 0.03f, 1);
+    hudQuad(gl, left - rim, top - rim, right + rim, bottom + rim);
+    // The carsSC virtual cockpits put U=1 on the driver's left. GPL's 2:1
+    // rear view fills a 4:1 glass with the middle half of its height.
+    gl.enable(GL_TEXTURE_2D);
+    gl.texEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    gl.begin(GL_QUADS);
+    gl.texCoord2f(1, 0.75f);
+    gl.vertex2f(left, top);
+    gl.texCoord2f(0, 0.75f);
+    gl.vertex2f(right, top);
+    gl.texCoord2f(0, 0.25f);
+    gl.vertex2f(right, bottom);
+    gl.texCoord2f(1, 0.25f);
+    gl.vertex2f(left, bottom);
+    gl.end();
+    gl.disable(GL_TEXTURE_2D);
 }
 }  // namespace
 
@@ -60,12 +121,13 @@ void hudProjection(const GlFunctions& gl, int width, int height) {
     gl.disable(GL_BLEND);
 }
 
-void drawFlatWidgets() {
+void drawFlatWidgets(bool mirror) {
     if (g_options.vr) return;
     static int show = pribludaReadDamageShow();
     bool damage = show && damageOverlayFlatReady();
     bool pedals = quickMenuDrivingScreenShown() && pribludaPedalsEnabled();
-    if (!damage && !pedals && !trackMapReady() && !radarReady() && !proximityReady()) return;
+    if (!mirror && !damage && !pedals && !trackMapReady() && !radarReady() && !proximityReady())
+        return;
     GlFunctions gl;
     if (!glResolve(gl) || !hudGlUsable(gl)) return;
 
@@ -90,6 +152,11 @@ void drawFlatWidgets() {
     gl.loadIdentity();
     gl.viewport(0, 0, width, height);
     plainState(gl);
+    if (mirror) {
+        gl.pushAttrib(GL_TEXTURE_BIT | GL_CURRENT_BIT);
+        drawFlatMirror(gl, width, height);
+        gl.popAttrib();
+    }
     gl.enable(GL_BLEND);
     gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 

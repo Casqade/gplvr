@@ -21,6 +21,9 @@
 
 namespace gplvr {
 
+// Current carset's live mirror.mip handle, or zero if unavailable.
+uint32_t mirrorGeometryMip();
+
 // A car never needs this many. The cap exists so the walk has a bound rather than a hope.
 constexpr int kMaxMirrorSurfaces = 8;
 
