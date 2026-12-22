@@ -17,16 +17,21 @@ Grand Prix Legends is a racing simulator developed by Papyrus Design Group and p
 
 - VR mod itself
 - In-game configurable Pribluda layout
-- Tweakable mirrors (fov & orientation), including alternative virtual mirror mode
-- Horizon Lock as an accessibility feature if you have motion sickness when driving in VR
+- Tweakable mirrors (fov & orientation)
+- Horizon Lock as an accessibility feature if you have motion sickness when driving in VR. Non-VR mode has a [similar feature](config/gplvr.ini#L135)
 
 Despite its name and original intent, GPLVR offers additional features available in non-VR mode as well:
 - `Borderless fullscreen`: GPL won't mess with your display resolution settings or prevent ALT-tabbing. Optional widescreen & letterbox fixes come as part of it
 - `Frame interpolation`: Render GPL at any frame rate, limited only by your hardware. You won't have to experience choppy 36 fps ever again
+- Live track map showing opponents and road accidents
+- Car proximity radar and collision warning markers
+- Pedal input meter showing driver inputs and values actually applied by the game
 - [`Custom renderer`](#performance): Utilize your GPU better to allow higher frame rate
-- [`Mouse look`](config/gplvr.ini#L145): Look around the cockpit with your mouse
+- [`Mouse look`](config/gplvr.ini#L156): Look around the cockpit with your mouse
 - Skip credits and close the game faster with Alt+F4 or by closing its window
 - A proper 144 FPS patch with working AI
+- An overlay showing [car damage](config/gplvr.ini#L281) along with VR-only singleplayer in-game editing of those damage values
+- A Built-in [virtual mirror](#gplvr.ini#91) in both VR and non-VR modes, similar option offered in some carsets
 
 
 ## Why Beta?
@@ -68,13 +73,11 @@ NOTE: These are for [GPLVR renderer](#performance) (non-zero `vrRendererType` or
 - Memory: 8 GB RAM
 - Graphics: Any GPU with OpenGL 4.3 support and 6 GB VRAM. See your VR headset vendor's recommended GPU
 
-**If you have a modern AMD GPU, please report whether GPLVR renderer works for you**
-
 
 ## VR controls
 
 - Left and right VR controllers behave identically, use the one you prefer
-- Press grip button to open VR menu. Use Help button on the top right menu corner to learn VR controls
+- Press and hold grip button to open VR menu. Use Help button on the top right menu corner to learn VR controls
 - If you don't have a VR controller, use `CTRL+M` to open VR menu and navigate it using arrows and Enter/Esc
 
 
@@ -166,11 +169,11 @@ The only AMD hardware I have is AMD Ryzen 5600U with integrated graphics (only 5
 
 Vanilla GPL draws car mirror reflections as static wide-angle camera view behind.
 This approach doesn't work in VR, so GPLVR renders individual mirror reflections for each eye in a more physically correct way, which provides proper depth to the image. However, since each car in GPL (and numerous modded carsets) has its own mirror orientation, there's no way to automatically detect the right mirror orientation for every car.
-For that reason and to provide more personalised car setups, GPLVR has a mirror tweaking mode (VR Menu -> Cockpit -> Mirror Setup) where you can adjust mirror orientation and magnification. GPLVR offers ready-to-use mirror configurations for GPL Beta and GPL 2020 Demo distributions, but if you use a different mod or a car model, expect to spend some time adjusting mirrors the first time you enter a car. **The same mode exists for Pribluda panel**.
+For that reason and to provide more personalised car setups, GPLVR has a mirror tweaking mode (VR Menu -> Cockpit -> Mirror Setup) where you can adjust mirror orientation and magnification. GPLVR offers ready-to-use mirror configurations for GPL Beta and GPL 2020 Demo distributions, but if you use a different mod or a car model, expect to spend some time adjusting mirrors the first time you enter a car. **The same mode exists for the HUD**.
 
 If reflections look wrong in every mode, set Mirrors mode to `Vanilla` (VR Menu -> Performance). Mirrors will be rendered the same way GPL draws them, so they won't have any depth and they won't respond to head movement.
 
-If you can't get the car mirrors right at all, or just prefer a single mirror like in a road car, turn on the virtual mirror (VR Menu -> Cockpit -> Virtual mirror) and tweak it in Mirror Setup mode.
+If you can't get the car mirrors right at all, turn on the virtual mirror (VR Menu -> Performance -> Virtual mirror) and tweak it in Mirror Setup mode.
 
 
 ## Patches for GPL and GEM+ bugs
@@ -192,10 +195,10 @@ One of the stock gpl67 GEM+ patches raises flagman count limit for the tracks. H
 ## Credits
 
 - JayBiggsGMG for his [VR mod for BF1942](https://github.com/JayBiggsGMG/BFVR-Battlefield-1942-VR-Mod), which inspired me to do the same for GPL
-- Anthropic. While shameful to admit it, without the incredible tools they offer I wouldn't even dare to start this project, let alone ship it in just 2 months spare time
+- Anthropic and OpenAI. While shameful to admit it, without the incredible tools they offer I wouldn't even dare to start this project, let alone ship it in just 2 months spare time
 - Papyrus team for the great racing sim
 - GPL modding community for creating very cool cars & tracks (and tools for them)
 - Tough F1 drivers who had guts to drive so fast on those dangerous cars & tracks
 - GPL World and other GPL websites maintainers for offering GPL Installers, helpful URLs and all the GPL content we love
 - GEM+ developers and other asm enthusiasts who make patches for GPL (Paul Thurston, Lee Bowden, Petteri Pajunen, Nigel Pattinson et al.)
-- Playtesters for reporting valuable feedback during Beta, which made GPLVR much better: JohnnyR, GrandPrixYannick, Illyra, GPLaps, Wyber Boyes
+- Playtesters for reporting valuable feedback during Beta, which made GPLVR much better: JohnnyR, GrandPrixYannick, Illyra, GPLaps, Wyber Boyes, BlueIn2Red
