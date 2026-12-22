@@ -14,6 +14,8 @@
 #include "QuickMenu.h"
 #include "TrackMap.h"
 
+#include <algorithm>
+
 namespace gplvr {
 namespace {
 // The state a 2D pass over somebody else's frame or texture needs, after the caller has saved
@@ -69,9 +71,13 @@ void drawFlatMirror(const GlFunctions& gl, int width, int height) {
     // Size from height keeps the glass on the centre monitor of a wide desktop.
     float span = height * 0.55f;
     if (span > width * 0.6f) span = width * 0.6f;
-    float left = (width - span) * 0.5f, right = left + span;
-    float top = height * 0.025f, bottom = top + span * 0.25f;
-    float rim = span * 0.008f;
+    constexpr float rimRatio = 0.008f;
+    span = std::min(span * g_options.flatVirtualMirrorSize, width / (1 + 2 * rimRatio));
+    float rim = span * rimRatio;
+    float left = std::clamp(width * g_options.flatVirtualMirrorX - span * 0.5f,
+                            rim, std::max(rim, width - span - rim));
+    float top = std::clamp(height * g_options.flatVirtualMirrorY, rim, height - span * 0.25f - rim);
+    float right = left + span, bottom = top + span * 0.25f;
     gl.disable(GL_BLEND);
     gl.color4f(0.03f, 0.03f, 0.03f, 1);
     hudQuad(gl, left - rim, top - rim, right + rim, bottom + rim);

@@ -2639,7 +2639,19 @@ void loadOptions(const char* fileName) {
         g_options.mirrorMode = kMirrorPerGlass;
     g_options.flatVirtualMirror =
         GetPrivateProfileIntA("gplvr", "flatVirtualMirror", 0, path) != 0;
-    logf("options: flatVirtualMirror=%d", g_options.flatVirtualMirror ? 1 : 0);
+    auto mirrorSetting = [&](const char* key, float fallback, float low, float high) {
+        GetPrivateProfileStringA("gplvr", key, "", text, sizeof(text), path);
+        char* end = nullptr;
+        float value = std::strtof(text, &end);
+        if (end == text || !std::isfinite(value)) return fallback;
+        return value < low ? low : value > high ? high : value;
+    };
+    g_options.flatVirtualMirrorX = mirrorSetting("flatVirtualMirrorX", 0.5f, 0, 1);
+    g_options.flatVirtualMirrorY = mirrorSetting("flatVirtualMirrorY", 0.025f, 0, 1);
+    g_options.flatVirtualMirrorSize = mirrorSetting("flatVirtualMirrorSize", 1.0f, 0.5f, 4);
+    logf("options: flatVirtualMirror=%d flatVirtualMirrorX=%.3f flatVirtualMirrorY=%.3f "
+         "flatVirtualMirrorSize=%.2f", g_options.flatVirtualMirror ? 1 : 0,
+         g_options.flatVirtualMirrorX, g_options.flatVirtualMirrorY, g_options.flatVirtualMirrorSize);
     g_options.vrVirtualMirror =
         GetPrivateProfileIntA("gplvr", "vrVirtualMirror", 0, path) != 0;
     logf("options: vrVirtualMirror=%d (%s)", g_options.vrVirtualMirror ? 1 : 0,

@@ -102,6 +102,9 @@ struct Options {
     // gplvr_mirrors.ini. "Virtual mirror" in the VR menu. VR only.
     bool vrVirtualMirror = false;
     bool flatVirtualMirror = false;
+    float flatVirtualMirrorX = 0.5f;
+    float flatVirtualMirrorY = 0.025f;
+    float flatVirtualMirrorSize = 1.0f;
 
     // kMirrorPerGlass: the viewed car's own body in each glass (MirrorOwnCar.h), unless that glass's
     // preset leaves it out (MirrorAim::carReflection). One more car in every mirror render; the
