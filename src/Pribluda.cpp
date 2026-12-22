@@ -191,7 +191,7 @@ constexpr const char* kDefaultLayout =
     "show = 1\r\nX =0.9200\r\nY =0.7800\r\nsize =1.00\r\n"
     "\r\n[gplvr_radar]\r\n"
     "; 0 off, 1 automatic, 2 always. Size 1 = 20% of the shorter side. Range in metres (6-30).\r\n"
-    "show = 1\r\nX =0.4400\r\nY =0.7200\r\nsize =1.00\r\nrange =12\r\n"
+    "show = 1\r\nX =0.4400\r\nY =0.7200\r\nsize =1.00\r\nrange =15\r\n"
     "\r\n[gplvr_map]\r\n"
     "; X/Y position, size 1 = 30% of the shorter side.\r\n"
     "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n"
@@ -275,7 +275,7 @@ struct Layout {
     Override pedals;
     Override radar;
     double   radarSize = 1;
-    double   radarRange = 12;
+    double   radarRange = 15;
     double   pedalSize = 1;
     double   mapSize = 1;
     double   damageSize = kDamageDefaultSize;  // its text, in the panel's own text size
@@ -450,7 +450,7 @@ void loadNativeWidgets() {
     g_layout.radar.x = mapFraction("X", 0.44, 0, 1, "gplvr_radar");
     g_layout.radar.y = mapFraction("Y", 0.72, -1, 1, "gplvr_radar");
     g_layout.radarSize = mapFraction("size", 1, 0.5, 4, "gplvr_radar").value;
-    g_layout.radarRange = mapFraction("range", 12, 6, 30, "gplvr_radar").value;
+    g_layout.radarRange = mapFraction("range", 15, 6, 30, "gplvr_radar").value;
     g_layout.pedals.show = readInt("gplvr_pedals", "show") != 0;
     g_pedalShow = g_layout.pedals.show;
     g_layout.pedals.x = mapFraction("X", 0.92, 0, 1, "gplvr_pedals");

@@ -340,20 +340,23 @@ void consider(const Layout& layout, const Pose& own, const CarFootprint& size, c
                  - otherSize.offset()*f.x;
     float overlap = size.front + tail - p.x;
     if (overlap <= 0) return;
-    float side = std::fabs(p.y);
-    bool nearby = side <= 5 && p.x >= (side < 1.9f ? -15 : -10);
-    if (!nearby && !predicted) return;
-    int distanceLevel = clearance < 1.5f ? 3 : (clearance < 3 || p.x >= -3) ? 2 : 1;
+    // Measure range before clamping the bearing of an overtaking car to the side.
+    float distance = std::hypot(p.x, p.y);
+    if (!predicted && distance >= 15.0f) return;
+    float fade = predicted ? 1.0f : std::fmin(1.0f, (15.0f-distance)/3.0f);
+    int distanceLevel = distance <= 5 ? 2 : distance <= 10 ? 1 : 0;
+    if (clearance < 1.5f) distanceLevel = 3;
+    else if (clearance < 3) distanceLevel = 2;
     int level = contact.warningLevel(distanceLevel);
     if (level == 3) {
         if (now-h.lastUrgent > std::chrono::milliseconds(500)) h.pulse = now;
         h.lastUrgent = now;
     }
     float x = -p.y, y = std::fmax(0.0f, -p.x);
-    float distance = std::sqrt(x*x + y*y);
-    if (distance < 0.05f) return;
-    arrows[arrowCount++] = {x/distance, y/distance, distance, predicted ? hit : -1,
-                            level, car.slot, other, otherSize, std::fmin(1.0f, overlap)};
+    float length = std::hypot(x,y);
+    if (length < 0.05f) return;
+    arrows[arrowCount++] = {x/length, y/length, distance, predicted ? hit : -1,
+                            level, car.slot, other, otherSize, fade*std::fmin(1.0f, overlap)};
 }
 
 void resetHistory() {
