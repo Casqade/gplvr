@@ -5,6 +5,7 @@
 namespace gplvr {
 struct GlFunctions;
 struct VrEye;
+struct SceneParams;
 struct SceneCar {
     uintptr_t record;
     int slot;
@@ -45,6 +46,7 @@ struct RadarContact {
 
 void proximitySample(const SceneCar* cars, int count, bool arrowsEnabled);
 bool proximityReady();
+void proximityPrepareFlat(const SceneParams& scene);
 void proximityDraw(const GlFunctions& gl, int width, int height);
 void proximityPrepareEyes(const VrEye* eyes, const float origin[3], const float orientation[9],
                           int width, int height);

@@ -1988,6 +1988,7 @@ void __cdecl sceneRenderHook(void* params) {
         if (cockpit && cameraConfigKey()) scene->mainFov = cameraFlatFov(scene->mainFov);
     }
     bool fovCorrected = scene->mainFov != savedFov;
+    if (flatView && proximityReady()) proximityPrepareFlat(*scene);
 
     if (g_options.vr && stereoRender(scene, &callOriginalSceneRender)) {
         g_stereoRenderedFrame = true;

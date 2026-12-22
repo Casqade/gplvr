@@ -5,6 +5,7 @@
 #include "Hooks.h"
 #include "Log.h"
 #include "Pe.h"
+#include "Stereo.h"
 #include "VrCamera.h"
 
 #include <chrono>
@@ -25,7 +26,9 @@ struct History {
 struct Arrow {
     float x, y, distance, impact;
     int level, slot;
-    Vec position;
+    Pose pose;
+    CarFootprint shape;
+    float alpha;
 };
 struct Cue { float x, y, alpha; };
 Cue cues[20];
@@ -46,6 +49,51 @@ template<class T> T read(uintptr_t address) {
 float dot(Vec a, Vec b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
 Vec difference(Vec a, Vec b) { return {a.x-b.x, a.y-b.y, a.z-b.z}; }
 Vec local(const Pose& p, Vec d) { return {dot(d,p.forward), dot(d,p.left), dot(d,p.up)}; }
+
+Vec inverseRotate(const float* m, Vec d) {
+    return {m[0]*d.x+m[3]*d.y+m[6]*d.z, m[1]*d.x+m[4]*d.y+m[7]*d.z,
+            m[2]*d.x+m[5]*d.y+m[8]*d.z};
+}
+
+// Sample the oriented footprint in camera space. A narrow strip at the
+// screen edge gets partial credit so a single visible tyre keeps its cue.
+float hiddenFraction(const Arrow& a, Vec centre, const float* orientation,
+                     const VrEye& eye, float h, float v, float limit) {
+    if (!(h > 0 && v > 0)) return 1;
+    Vec forward = inverseRotate(eye.rotation, inverseRotate(orientation, a.pose.forward));
+    Vec left = inverseRotate(eye.rotation, inverseRotate(orientation, a.pose.left));
+    float visible = 0;
+    for (int i = -4; i <= 4; ++i) {
+        float x = a.shape.offset() + a.shape.halfLength()*(2*i/9.0f);
+        for (int j = -1; j <= 1; ++j) {
+            float y = a.shape.halfWidth*(2*j/3.0f);
+            float depth = centre.x + forward.x*x + left.x*y;
+            if (depth <= 0.01f) continue;
+            float u = eye.principalX - (centre.y + forward.y*x + left.y*y)/(depth*h);
+            float w = eye.principalY - (centre.z + forward.z*x + left.z*y)/(depth*v);
+            float margin = limit - std::fmax(std::fabs(u), std::fabs(w));
+            visible += std::fmin(1.0f, std::fmax(0.0f, margin/0.1f));
+        }
+    }
+    // Fade between 10% and 40% coverage.
+    return std::fmin(1.0f, std::fmax(0.0f, (0.4f-visible/27)/0.3f));
+}
+
+// Resolve competing bearings after visibility so a hidden car keeps its warning.
+void mergeArrows() {
+    for (int i = 0; i < arrowCount; ++i) {
+        if (cues[i].alpha <= 0) continue;
+        for (int j = 0; j < i; ++j) {
+            if (cues[j].alpha <= 0 || cues[i].x*cues[j].x + cues[i].y*cues[j].y < 0.985f) continue;
+            Arrow& a = arrows[i];
+            Arrow& b = arrows[j];
+            int winner = a.level > b.level || (a.level == b.level && a.distance < b.distance) ? i : j;
+            cues[winner].alpha = std::fmax(cues[i].alpha, cues[j].alpha);
+            cues[winner == i ? j : i].alpha = 0;
+            break;
+        }
+    }
+}
 
 bool pose(uintptr_t record, Pose& p) {
     p.position = read<Vec>(record + 16);
@@ -286,7 +334,12 @@ void consider(const Layout& layout, const Pose& own, const CarFootprint& size, c
     RadarContact& contact = contacts[contactCount++];
     contact = {p.x, p.y, f.x, f.y, otherSize, clearance, predicted ? hit : -1,
                predicted ? speed.x * hit : 0, predicted ? speed.y * hit : 0};
-    if (!arrowsEnabled || p.x > 0.5f) return;
+    if (!arrowsEnabled) return;
+    // Keep side warnings until the opponent's trailing edge clears our nose.
+    float tail = otherSize.halfLength()*std::fabs(f.x) + otherSize.halfWidth*std::fabs(f.y)
+                 - otherSize.offset()*f.x;
+    float overlap = size.front + tail - p.x;
+    if (overlap <= 0) return;
     float side = std::fabs(p.y);
     bool nearby = side <= 5 && p.x >= (side < 1.9f ? -15 : -10);
     if (!nearby && !predicted) return;
@@ -299,15 +352,8 @@ void consider(const Layout& layout, const Pose& own, const CarFootprint& size, c
     float x = -p.y, y = std::fmax(0.0f, -p.x);
     float distance = std::sqrt(x*x + y*y);
     if (distance < 0.05f) return;
-    Arrow next = {x/distance, y/distance, distance, predicted ? hit : -1, level, car.slot, other.position};
-    // Keep the more urgent arrow when several cars occupy the same bearing.
-    for (int i = 0; i < arrowCount; ++i) {
-        Arrow& old = arrows[i];
-        if (old.x*next.x + old.y*next.y < 0.985f) continue;
-        if (level > old.level || (level == old.level && distance < old.distance)) old = next;
-        return;
-    }
-    arrows[arrowCount++] = next;
+    arrows[arrowCount++] = {x/distance, y/distance, distance, predicted ? hit : -1,
+                            level, car.slot, other, otherSize, std::fmin(1.0f, overlap)};
 }
 
 void resetHistory() {
@@ -363,22 +409,20 @@ void drawArrows(const GlFunctions& gl, int width, int height, bool vr, Project p
     auto now = Clock::now();
     gl.begin(GL_TRIANGLES);
     for (int i = 0; i < arrowCount; ++i) {
-        Arrow a = arrows[i];
-        float opacity = g_options.proximityOpacity;
+        const Arrow& a = arrows[i];
+        if (cues[i].alpha <= 0) continue;
+        float opacity = g_options.proximityOpacity*cues[i].alpha;
         float x = width*0.5f + unit*0.48f*a.x, y = height*0.52f + unit*0.31f*a.y;
         if (vr) {
-            if (cues[i].alpha <= 0) continue;
-            opacity *= cues[i].alpha;
-            a.x = cues[i].x;
-            a.y = cues[i].y;
-            x = radiusX*a.x;
-            y = 0.10f + radiusY*a.y;
+            x = radiusX*cues[i].x;
+            y = 0.10f + radiusY*cues[i].y;
         }
         float scale = unit*g_options.proximitySize*(0.011f + 0.003f*a.level);
         float age = std::chrono::duration<float>(now-history[a.slot].pulse).count();
         if (a.level == 3 && age >= 0 && age < 0.24f) scale *= 1 + 0.2f*std::sin(age*13.09f);
         auto vertex = [&](float along, float across) {
-            project(x + scale*(along*a.x - across*a.y), y + scale*(along*a.y + across*a.x));
+            project(x + scale*(along*cues[i].x - across*cues[i].y),
+                    y + scale*(along*cues[i].y + across*cues[i].x));
         };
         gl.color4f(1, 1, 1, opacity);
         vertex(1.25f,0); vertex(-0.9f,1.04f); vertex(-0.9f,-1.04f);
@@ -390,19 +434,40 @@ void drawArrows(const GlFunctions& gl, int width, int height, bool vr, Project p
     static int previous = 0, reports = 0;
     int key = 0;
     for (int i = 0; i < arrowCount; ++i)
-        if (!vr || cues[i].alpha > 0) key |= 1 << arrows[i].level;
+        if (cues[i].alpha > 0) key |= 1 << arrows[i].level;
     if (key != previous && reports < 40) {
         ++reports;
         for (int i = 0; i < arrowCount; ++i) {
-            if (vr && cues[i].alpha <= 0) continue;
-            Arrow a = arrows[i];
-            logf("proximity: %s %dx%d slot %d bearing (%.2f,%.2f) %.1f m level %d impact %.2f s (-1 none)",
-                 vr ? "VR" : "flat", width, height, a.slot, a.x, a.y, a.distance, a.level, a.impact);
+            if (cues[i].alpha <= 0) continue;
+            const Arrow& a = arrows[i];
+            logf("proximity: %s %dx%d slot %d bearing (%.2f,%.2f) %.1f m level %d impact %.2f s (-1 none) alpha %.2f",
+                 vr ? "VR" : "flat", width, height, a.slot, a.x, a.y, a.distance, a.level, a.impact, cues[i].alpha);
         }
     }
     previous = key;
 }
 }  // namespace
+
+void proximityPrepareFlat(const SceneParams& scene) {
+    VrEye eye;
+    eye.principalX = scene.mainCx;
+    eye.principalY = scene.mainCy;
+    float h = std::tan(scene.mainFov*0.5f);
+    float v = 0;
+    if (scene.camera) {
+        uintptr_t camera = reinterpret_cast<uintptr_t>(scene.camera);
+        float width = read<float>(camera+kCameraHalfWExtent);
+        if (width > 0)
+            v = h*read<float>(camera+kCameraAspect)*read<float>(camera+kCameraHalfHExtent)/width;
+    }
+    Vec origin = {scene.eyeX, scene.eyeY, scene.eyeZ};
+    for (int i = 0; i < arrowCount; ++i) {
+        Arrow& a = arrows[i];
+        Vec centre = inverseRotate(scene.orientation, difference(a.pose.position, origin));
+        cues[i] = {a.x, a.y, a.alpha*hiddenFraction(a, centre, scene.orientation, eye, h, v, 1)};
+    }
+    mergeArrows();
+}
 
 void proximityDraw(const GlFunctions& gl, int width, int height) {
     drawArrows(gl, width, height, false, [&](float x, float y) { gl.vertex2f(x,y); });
@@ -410,7 +475,7 @@ void proximityDraw(const GlFunctions& gl, int width, int height) {
 
 void proximityPrepareEyes(const VrEye* eyes, const float origin[3], const float orientation[9],
                           int width, int height) {
-    // Test each centre against both asymmetric eye frusta before drawing either eye.
+    // Both eyes share the fade from the eye with better coverage.
     constexpr float visible = 0.75f;
     radiusX = 0.62f;
     radiusY = 0.48f;
@@ -423,29 +488,20 @@ void proximityPrepareEyes(const VrEye* eyes, const float origin[3], const float 
     }
     for (int i = 0; i < arrowCount; ++i) {
         cues[i] = {};
-        Vec p = arrows[i].position;
-        float delta[] = {p.x-origin[0], p.y-origin[1], p.z-origin[2]};
-        float camera[3] = {};
-        for (int j = 0; j < 3; ++j)
-            for (int k = 0; k < 3; ++k) camera[j] += orientation[k*3+j]*delta[k];
+        Vec camera = inverseRotate(orientation, difference(arrows[i].pose.position,
+                                    {origin[0], origin[1], origin[2]}));
         float right = 0, down = 0, ahead = 0, alpha = 1;
         for (int e = 0; e < 2; ++e) {
             const VrEye& eye = eyes[e];
             float h = std::tan(eye.fov*0.5f);
             float v = width > 0 ? h*eye.aspect*height/width : 0;
             if (!(h > 0 && v > 0)) { alpha = 0; break; }
-            float axis[3] = {};
-            for (int j = 0; j < 3; ++j)
-                for (int k = 0; k < 3; ++k)
-                    axis[j] += eye.rotation[k*3+j]*(camera[k]-eye.offset[k]);
-            ahead += axis[0];
-            right -= axis[1];
-            down -= axis[2];
-            if (axis[0] <= 0) continue;
-            float x = eye.principalX - axis[1]/(h*axis[0]);
-            float y = eye.principalY - axis[2]/(v*axis[0]);
-            float outside = std::fmax(std::fabs(x), std::fabs(y)) - visible;
-            alpha = std::fmin(alpha, std::fmax(0.0f, outside/(1-visible)));
+            Vec axis = inverseRotate(eye.rotation, difference(camera,
+                                     {eye.offset[0], eye.offset[1], eye.offset[2]}));
+            ahead += axis.x;
+            right -= axis.y;
+            down -= axis.z;
+            alpha = std::fmin(alpha, hiddenFraction(arrows[i], axis, orientation, eye, h, v, visible));
         }
         // Blend toward the bottom cue as the car moves behind the head.
         float rear = std::fmax(0.0f, -ahead);
@@ -453,8 +509,9 @@ void proximityPrepareEyes(const VrEye* eyes, const float origin[3], const float 
         if (distance <= 0.001f) continue;
         down = down*(1.0f - rear/distance) + rear;
         float length = std::hypot(right, down);
-        if (length > 0.001f) cues[i] = {right/length, down/length, alpha};
+        if (length > 0.001f) cues[i] = {right/length, down/length, alpha*arrows[i].alpha};
     }
+    mergeArrows();
 }
 
 void proximityDrawEye(const VrEye* eyes, int pass, const int viewport[4]) {
