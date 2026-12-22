@@ -999,7 +999,10 @@ WidgetPose g_poses[kElementCount];
 bool g_poseDirty[kElementCount] = {};
 
 const char* widgetKey(int index) {
-    return kElements[index].panel == kPanelMap ? "track_map" : kElements[index].name;
+    const Element& element = kElements[index];
+    if (element.panel == kPanelMap) return "track_map";
+    if (element.panel == 2) return "tyre_patch";
+    return element.name;
 }
 
 float bounded(float value, float low, float high) {
@@ -1015,18 +1018,18 @@ WidgetPose checkedPose(WidgetPose p) {
     return p;
 }
 
+constexpr char kStereoSection[] = "stereo_widgets";
+
+bool readWidgetPose(const char* key, char* text, DWORD size) {
+    return GetPrivateProfileStringA(kStereoSection, key, "", text, size, g_layoutPath) != 0;
+}
+
 void loadWidgetPoses() {
     for (int i = 0; i < kElementCount; ++i) {
         char text[128] = {};
-        if (!GetPrivateProfileStringA("stereo widgets", widgetKey(i), "", text,
-                                      sizeof(text), g_layoutPath)) {
-            if (kElements[i].panel == kPanelMap)
-                GetPrivateProfileStringA("stereo widgets", "track map", "", text,
-                                         sizeof(text), g_layoutPath);
-            if (dashPart(kElements[i].panel) >= 0)
-                GetPrivateProfileStringA("stereo widgets", "dash", "", text,
-                                         sizeof(text), g_layoutPath);
-        }
+        if (!readWidgetPose(widgetKey(i), text, sizeof(text)) &&
+            dashPart(kElements[i].panel) >= 0)
+            readWidgetPose("dash", text, sizeof(text));
         WidgetPose p;
         if (sscanf_s(text, "%f %f %f %f %d", &p.yaw, &p.pitch, &p.depth, &p.scale,
                      &p.space) != 5) p = {};
@@ -1266,12 +1269,11 @@ void migrateDash() {
     DWORD error = 0;
     writeDash(true, written, failed, error);
     char pose[128] = {};
-    if (GetPrivateProfileStringA("stereo widgets", "dash", "", pose, sizeof(pose), g_layoutPath)) {
+    if (readWidgetPose("dash", pose, sizeof(pose))) {
         for (auto name : kDashNames) {
             char existing[128];
-            if (!GetPrivateProfileStringA("stereo widgets", name, "", existing,
-                                          sizeof(existing), g_layoutPath))
-                writeValue("stereo widgets", name, pose, written, failed, error);
+            if (!readWidgetPose(name, existing, sizeof(existing)))
+                writeValue(kStereoSection, name, pose, written, failed, error);
         }
     }
     // Keep the old section recoverable on a partial write or a read-only file.
@@ -1286,7 +1288,7 @@ void migrateDash() {
             error = ERROR_INVALID_DATA;
         }
     }
-    if (!failed && pose[0]) writeValue("stereo widgets", "dash", nullptr, written, failed, error);
+    if (!failed && pose[0]) writeValue(kStereoSection, "dash", nullptr, written, failed, error);
     if (!failed) writeValue("dash", nullptr, nullptr, written, failed, error);
     if (failed)
         logf("pribluda: dash migration incomplete (error %lu), keeping [dash] in %s",
@@ -1359,7 +1361,7 @@ void saveLayout() {
         _snprintf_s(text, sizeof(text), _TRUNCATE, " %.3f %.3f %.4f %.4f %d",
                     p.yaw, p.pitch, p.depth, p.scale, p.space);
         int before = failed;
-        writeValue("stereo widgets", widgetKey(i), text, written, failed, error);
+        writeValue(kStereoSection, widgetKey(i), text, written, failed, error);
         g_poseDirty[i] = before != failed;
     }
     g_tweak.moved = failed != 0;
