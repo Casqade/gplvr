@@ -181,9 +181,18 @@ bool radarDraw(const GlFunctions& gl, int width, int height) {
     Canvas canvas{gl, x + side*0.5f, y + side*0.5f, side*0.5f/(range + margin),
                   preview() ? 1.0f : radar.alpha};
     hudProjection(gl, width, height);
-    if (!g_options.vr) {
-        gl.enable(GL_BLEND);
-        gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    gl.enable(GL_BLEND);
+    gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    float background = pribludaRadarBackground();
+    if (background > 0) {
+        canvas.colour({0, 0, 0}, background);
+        gl.begin(GL_TRIANGLE_FAN);
+        canvas.vertex({0, 0});
+        for (int i = 0; i <= 80; ++i) {
+            float angle = i * (6.2831853f / 80);
+            canvas.vertex({range * std::cos(angle), range * std::sin(angle)});
+        }
+        gl.end();
     }
     canvas.ring(range / 3, 0.28f);
     canvas.ring(2 * range / 3, 0.28f);
@@ -197,6 +206,7 @@ bool radarDraw(const GlFunctions& gl, int width, int height) {
         ++visible;
     }
     canvas.car(player, white);
+    if (g_options.vr) gl.disable(GL_BLEND);
     static int previous = -1, reports = 0;
     if (visible != previous && reports < 20) {
         previous = visible;

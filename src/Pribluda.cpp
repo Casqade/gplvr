@@ -156,10 +156,10 @@ constexpr int kPanelAspectHeight = 9;
 // Written into gplvr's own folder when it is missing, and by Reset Pribluda layout. The same
 // text as the shipped config/gplvr_pribluda.ini, so a reset gives back the shipped layout; keep
 // the two identical.
+constexpr const char* kDefaultLayout =
     "; gplvr_pribluda.ini -- HUD layout.\r\n"
     "; In [gplvr_*], show/X/Y/size control VR. flatShow/flatX/flatY/flatSize control monitors.\r\n"
     "; Flat X/Y run from 0 to 1. Size ranges from 0.5 to 4. Flat damage size 1 = 2% of screen height.\r\n"
-    "; gplvr_pribluda.ini -- HUD layout in VR.\r\n"
     ";\r\n"
     "; X runs from 0 (left) to 1 (right). Y runs from -1 (top) through 0 (middle)\r\n"
     "; to 1 (bottom). Existing positions occupy the lower half of the OpenXR panel.\r\n"
@@ -197,11 +197,13 @@ constexpr int kPanelAspectHeight = 9;
     "\r\n[gplvr_radar]\r\n"
     "; 0 off, 1 automatic, 2 always. Size 1 = 20% of the shorter side. Range in metres (6-30).\r\n"
     "show = 1\r\nX =0.4400\r\nY =0.7200\r\nsize =1.00\r\n"
-    "flatShow = 1\r\nflatX =0.44\r\nflatY =0.72\r\nflatSize =1.00\r\nrange =15\r\n"
+    "; Black disc behind the rings, 0 transparent to 1 opaque.\r\nbackgroundOpacity = 0.45\r\n"
+    "flatShow = 1\r\nflatX =0.44\r\nflatY =0.72\r\nflatSize =1.00\r\nflatBackgroundOpacity = 0.45\r\nrange =15\r\n"
     "\r\n[gplvr_map]\r\n"
     "; X/Y position, size 1 = 30% of the shorter side.\r\n"
     "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n"
-    "flatShow = 1\r\nflatX =0.80\r\nflatY =0.05\r\nflatSize =1.00\r\n"
+    "; Black square behind the map, 0 transparent to 1 opaque.\r\nbackgroundOpacity = 0.45\r\n"
+    "flatShow = 1\r\nflatX =0.80\r\nflatY =0.05\r\nflatSize =1.00\r\nflatBackgroundOpacity = 0.45\r\n"
     "; 0 north-up, 1 heading-up.\r\norientationMode = 1\r\n"
     "; 0 = no opponents or traffic zoom, 1 = markers, 2 = markers with race positions.\r\nshowOpponents = 2\r\n"
     "; -1 adaptive (300-1500 m), 0 full circuit, 1-5000 vertical metres.\r\nscale = 0\r\n";
@@ -283,6 +285,8 @@ struct Layout {
     Override radar;
     double   radarSize = 1;
     double   radarRange = 15;
+    float    radarBackground = 0.45f;
+    float    mapBackground = 0.45f;
     double   pedalSize = 1;
     double   mapSize = 1;
     double   damageSize = kDamageDefaultSize;  // its text, in the panel's own text size
@@ -468,8 +472,11 @@ void loadNativeWidgets() {
     g_radarShow = static_cast<unsigned char>(g_layout.radar.show);
     g_layout.radarRange = mapFraction("range", 15, 6, 30, "gplvr_radar").value;
     load("gplvr_pedals", g_layout.pedals, g_layout.pedalSize, 0.92, 0.78, 1, 1);
-    g_pedalShow = g_layout.pedals.show;
+    g_pedalShow = static_cast<unsigned char>(g_layout.pedals.show);
     load("gplvr_map", g_layout.circuit, g_layout.mapSize, 0.8, 0.05, 1, 1);
+    auto opacityKey = g_options.vr ? "backgroundOpacity" : "flatBackgroundOpacity";
+    g_layout.radarBackground = static_cast<float>(mapFraction(opacityKey, 0.45, 0, 1, "gplvr_radar").value);
+    g_layout.mapBackground = static_cast<float>(mapFraction(opacityKey, 0.45, 0, 1).value);
     int opponents = readInt("gplvr_map", "showOpponents");
     savedMapOpponents = g_mapOpponents = opponents >= 0 && opponents <= 2 ? opponents : kMapDefaultOpponents;
     savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientationMode") != 0;
@@ -1649,6 +1656,8 @@ bool pribludaRadarEnabled() {
 
 int pribludaRadarMode() { return g_radarShow; }
 float pribludaRadarRange() { return static_cast<float>(g_layout.radarRange); }
+float pribludaRadarBackground() { return g_layout.radarBackground; }
+float pribludaMapBackground() { return g_layout.mapBackground; }
 
 void pribludaRadarBox(int width, int height, int& x, int& y, int& side) {
     int original = height - panelExtension(width, height);
@@ -1993,7 +2002,7 @@ bool pribludaResetLayout() {
     DWORD error = writeDefaultLayout(temp);
     if (!error) {
         for (auto section : {"gplvr_damage", "gplvr_map", "gplvr_radar", "gplvr_pedals"}) {
-            for (auto key : {"flatShow", "flatX", "flatY", "flatSize"}) {
+            for (auto key : {"flatShow", "flatX", "flatY", "flatSize", "flatBackgroundOpacity"}) {
                 char value[64] = {};
                 if (GetPrivateProfileStringA(section, key, "", value, sizeof(value), g_layoutPath) &&
                     !WritePrivateProfileStringA(section, key, value, temp))

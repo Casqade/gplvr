@@ -57,6 +57,8 @@ constexpr int kHudWidgetCapacity = 32;
 bool pribludaRadarEnabled();
 int pribludaRadarMode();
 float pribludaRadarRange();
+float pribludaRadarBackground();
+float pribludaMapBackground();
 void pribludaRadarBox(int width, int height, int& x, int& y, int& side);
 bool pribludaElementIsRadar(int element);
 void pribludaPedalBox(int width, int height, int& x, int& y, int& w, int& h);
