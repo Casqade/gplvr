@@ -24,8 +24,8 @@ Despite its name and original intent, GPLVR offers additional features available
 - `Borderless fullscreen`: GPL won't mess with your display resolution settings or prevent ALT-tabbing. Optional widescreen & letterbox fixes come as part of it
 - `Frame interpolation`: Render GPL at any frame rate, limited only by your hardware. You won't have to experience choppy 36 fps ever again
 - Live track map showing opponents and road accidents
-- Car proximity radar and collision warning markers
-- Pedal input meter showing driver inputs and values actually applied by the game
+- Car [proximity radar](config/gplvr_pribluda.ini#L118) and [collision warning markers](config/gplvr.ini#L276)
+- [Pedal input meter](config/gplvr_pribluda.ini#L103) showing driver inputs and values actually applied by the game
 - [`Custom renderer`](#performance): Utilize your GPU better to allow higher frame rate
 - [`Mouse look`](config/gplvr.ini#L156): Look around the cockpit with your mouse
 - Skip credits and close the game faster with Alt+F4 or by closing its window
