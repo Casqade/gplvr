@@ -30,7 +30,7 @@ Despite its name and original intent, GPLVR offers additional features available
 - [`Mouse look`](config/gplvr.ini#L156): Look around the cockpit with your mouse
 - Skip credits and close the game faster with Alt+F4 or by closing its window
 - A proper 144 FPS patch with working AI
-- An overlay showing [car damage](config/gplvr.ini#L281) along with VR-only singleplayer in-game editing of those damage values
+- An overlay showing [car damage](config/gplvr_pribluda.ini#L90) along with VR-only singleplayer in-game editing of those damage values
 - A Built-in [virtual mirror](#gplvr.ini#91) in both VR and non-VR modes, similar option offered in some carsets
 
 
@@ -45,6 +45,8 @@ GPLVR works **only** with roglv2 rasterizer. If roglv2 doesn't work correctly on
 
 Only GPL Beta and GPL 2020 Demo are officially supported. GPLVR doesn't change anything in multiplayer code, so it's fully compatible with online play. LAN multiplayer was tested successfully in both supported GPL distributions.
 
+GPLVR offers experimental compatibility with GPLShift 0.7.9.0.
+
 GPLVR is **incompatible** with some XML patches since it partially reimplements the same functionality:
 - `No-letterbox patch`: GPLVR conflicts with it, but offers a similar optional functionality as part of borderless fullscreen mode
 - `60/144 FPS patches`: those don't work with AI properly and have bugs. This repository has correct [144 FPS XML patch](<patches/78 144fps v35 US.xml>) which doesn't break AI, but with GPLVR's frame interpolation the only benefit it gives is faster input response (worth trying though)
@@ -55,6 +57,8 @@ Mods confirmed compatible with gplvr:
 - Caterham
 - RX (Stratos)
 - SC & SCX (Sports Cars 67)
+
+GPLVR implements virtual mirrors, so make sure to disable this option in your carset.
 
 
 ### System requirements
