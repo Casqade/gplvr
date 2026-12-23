@@ -183,7 +183,7 @@ bool radarDraw(const GlFunctions& gl, int width, int height) {
     hudProjection(gl, width, height);
     gl.enable(GL_BLEND);
     gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
-    float background = pribludaRadarBackground();
+    float background = g_radarBackgroundOpacity;
     if (background > 0) {
         canvas.colour({0, 0, 0}, background);
         gl.begin(GL_TRIANGLE_FAN);

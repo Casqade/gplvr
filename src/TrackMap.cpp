@@ -940,7 +940,7 @@ void trackMapDrawPanel(const GlFunctions& gl, int width, int height) {
     gl.loadIdentity();
     gl.ortho(x, x + side, y + side, y, -1, 1);
     gl.matrixMode(GL_MODELVIEW);
-    float background = pribludaMapBackground();
+    float background = g_mapBackgroundOpacity;
     if (background > 0) {
         gl.enable(GL_BLEND);
         gl.blendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);

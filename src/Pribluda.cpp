@@ -28,6 +28,8 @@ namespace gplvr {
 int g_mapOrientation = 1;
 int g_mapZoom = kMapFullZoom;
 int g_mapOpponents = kMapDefaultOpponents;
+float g_radarBackgroundOpacity = kWidgetBackgroundDefault;
+float g_mapBackgroundOpacity = kWidgetBackgroundDefault;
 namespace {
 int savedMapOpponents = kMapDefaultOpponents;
 int savedMapOrientation = 1;
@@ -285,8 +287,8 @@ struct Layout {
     Override radar;
     double   radarSize = 1;
     double   radarRange = 15;
-    float    radarBackground = 0.45f;
-    float    mapBackground = 0.45f;
+    float    radarBackground = kWidgetBackgroundDefault;
+    float    mapBackground = kWidgetBackgroundDefault;
     double   pedalSize = 1;
     double   mapSize = 1;
     double   damageSize = kDamageDefaultSize;  // its text, in the panel's own text size
@@ -475,8 +477,10 @@ void loadNativeWidgets() {
     g_pedalShow = static_cast<unsigned char>(g_layout.pedals.show);
     load("gplvr_map", g_layout.circuit, g_layout.mapSize, 0.8, 0.05, 1, 1);
     auto opacityKey = g_options.vr ? "backgroundOpacity" : "flatBackgroundOpacity";
-    g_layout.radarBackground = static_cast<float>(mapFraction(opacityKey, 0.45, 0, 1, "gplvr_radar").value);
-    g_layout.mapBackground = static_cast<float>(mapFraction(opacityKey, 0.45, 0, 1).value);
+    g_radarBackgroundOpacity = g_layout.radarBackground =
+        static_cast<float>(mapFraction(opacityKey, kWidgetBackgroundDefault, 0, 1, "gplvr_radar").value);
+    g_mapBackgroundOpacity = g_layout.mapBackground =
+        static_cast<float>(mapFraction(opacityKey, kWidgetBackgroundDefault, 0, 1).value);
     int opponents = readInt("gplvr_map", "showOpponents");
     savedMapOpponents = g_mapOpponents = opponents >= 0 && opponents <= 2 ? opponents : kMapDefaultOpponents;
     savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientationMode") != 0;
@@ -1611,24 +1615,35 @@ void drawOwnWidgets(const GlFunctions& gl, int width, int height, bool replay) {
 
 }  // namespace
 
-bool pribludaSaveMapView() {
-    if (savedMapOrientation == g_mapOrientation && savedMapZoom == g_mapZoom &&
-        savedMapOpponents == g_mapOpponents) return true;
+bool pribludaSaveWidgetSettings() {
+    if (!g_options.vr) return true;
     int written = 0, failed = 0;
     DWORD error = 0;
     char text[32];
-    _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", mapZoomIniValue(g_mapZoom));
-    writeValue("gplvr_map", "orientationMode", g_mapOrientation ? " 1" : " 0", written, failed, error);
-    writeValue("gplvr_map", "scale", text, written, failed, error);
-    _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", g_mapOpponents);
-    writeValue("gplvr_map", "showOpponents", text, written, failed, error);
+    if (savedMapOrientation != g_mapOrientation || savedMapZoom != g_mapZoom ||
+        savedMapOpponents != g_mapOpponents) {
+        _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", mapZoomIniValue(g_mapZoom));
+        writeValue("gplvr_map", "orientationMode", g_mapOrientation ? " 1" : " 0", written, failed, error);
+        writeValue("gplvr_map", "scale", text, written, failed, error);
+        _snprintf_s(text, sizeof(text), _TRUNCATE, " %d", g_mapOpponents);
+        writeValue("gplvr_map", "showOpponents", text, written, failed, error);
+    }
+    auto saveOpacity = [&](const char* section, float value, float saved) {
+        if (value == saved) return;
+        _snprintf_s(text, sizeof(text), _TRUNCATE, " %.2f", value);
+        writeValue(section, "backgroundOpacity", text, written, failed, error);
+    };
+    saveOpacity("gplvr_map", g_mapBackgroundOpacity, g_layout.mapBackground);
+    saveOpacity("gplvr_radar", g_radarBackgroundOpacity, g_layout.radarBackground);
     if (failed) {
-        logf("track map: could not save view to %s (error %lu)", g_layoutPath, error);
+        logf("HUD: could not save widget settings to %s (error %lu)", g_layoutPath, error);
         return false;
     }
     savedMapOrientation = g_mapOrientation;
     savedMapOpponents = g_mapOpponents;
     savedMapZoom = g_mapZoom;
+    g_layout.mapBackground = g_mapBackgroundOpacity;
+    g_layout.radarBackground = g_radarBackgroundOpacity;
     return true;
 }
 
@@ -1656,8 +1671,6 @@ bool pribludaRadarEnabled() {
 
 int pribludaRadarMode() { return g_radarShow; }
 float pribludaRadarRange() { return static_cast<float>(g_layout.radarRange); }
-float pribludaRadarBackground() { return g_layout.radarBackground; }
-float pribludaMapBackground() { return g_layout.mapBackground; }
 
 void pribludaRadarBox(int width, int height, int& x, int& y, int& side) {
     int original = height - panelExtension(width, height);

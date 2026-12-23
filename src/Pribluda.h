@@ -57,8 +57,9 @@ constexpr int kHudWidgetCapacity = 32;
 bool pribludaRadarEnabled();
 int pribludaRadarMode();
 float pribludaRadarRange();
-float pribludaRadarBackground();
-float pribludaMapBackground();
+constexpr float kWidgetBackgroundDefault = 0.45f;
+extern float g_radarBackgroundOpacity;
+extern float g_mapBackgroundOpacity;
 void pribludaRadarBox(int width, int height, int& x, int& y, int& side);
 bool pribludaElementIsRadar(int element);
 void pribludaPedalBox(int width, int height, int& x, int& y, int& w, int& h);
@@ -73,7 +74,7 @@ constexpr int kMapFullZoom = kMapMaxZoomMetres + 100;
 inline int mapZoomIniValue(int zoom) {
     return zoom == kMapFullZoom ? 0 : zoom == kMapAdaptiveZoom ? -1 : zoom;
 }
-bool pribludaSaveMapView();
+bool pribludaSaveWidgetSettings();
 void pribludaMapBox(int width, int height, int& x, int& y, int& side);
 
 // Draw GPLVR widgets on the driving screen. A supported Pribluda DLL adds its

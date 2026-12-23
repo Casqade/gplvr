@@ -544,6 +544,12 @@ MenuRow g_rows[] = {
     {"Show opponents", kRowNamedInt, kCommandNone, nullptr, &g_mapOpponents, nullptr,
      0, 2, 1, "Show as colored markers or add live race positions",
      kTabCockpit, hudSetupOffered},
+    {"Map bg opacity", kRowSliderFloat, kCommandNone, nullptr, nullptr,
+     &g_mapBackgroundOpacity, 0.0f, 1.0f, 0.05f, "Track map background opacity",
+     kTabCockpit, hudSetupOffered},
+    {"Radar bg opacity", kRowSliderFloat, kCommandNone, nullptr, nullptr,
+     &g_radarBackgroundOpacity, 0.0f, 1.0f, 0.05f, "Proximity radar background opacity",
+     kTabCockpit, hudSetupOffered},
     {"HUD bg opacity", kRowSliderFloat, kCommandNone, nullptr, nullptr,
      &g_options.vrHudBackdropOpacity, 0.0f, 1.0f, 0.05f, "HUD text background opacity",
      kTabCockpit},
@@ -1992,7 +1998,10 @@ void resetRow(int row) {
         else if (defaultOf(item.intValue, value)) setRowInt(item, value);
     } else if (item.floatValue) {
         float value = 0.0f;
-        if (defaultOf(item.floatValue, value) && value != *item.floatValue) {
+        if (item.floatValue == &g_mapBackgroundOpacity || item.floatValue == &g_radarBackgroundOpacity)
+            value = kWidgetBackgroundDefault;
+        else if (!defaultOf(item.floatValue, value)) return;
+        if (value != *item.floatValue) {
             *item.floatValue = value;
             logf("vr menu: %s back to %.3f", item.label, static_cast<double>(value));
         }
@@ -2286,8 +2295,8 @@ bool saveSettings() {
         return false;
     }
     logf("vr menu: saved debugKeys=%d%s", g_options.debugKeys ? 1 : 0, keys);
-    if (!pribludaSaveMapView()) {
-        notice("Saved gplvr.ini but could not save the map view");
+    if (!pribludaSaveWidgetSettings()) {
+        notice("Saved gplvr.ini but could not save HUD widgets");
         return false;
     }
     notice("Settings saved");
