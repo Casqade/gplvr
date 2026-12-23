@@ -31,7 +31,9 @@ Despite its name and original intent, GPLVR offers additional features available
 - Skip credits and close the game faster with Alt+F4 or by closing its window
 - A proper 144 FPS patch with working AI
 - An overlay showing [car damage](config/gplvr_pribluda.ini#L90) along with VR-only singleplayer in-game editing of those damage values
-- A Built-in [virtual mirror](#gplvr.ini#91) in both VR and non-VR modes, similar option offered in some carsets
+- A Built-in [virtual mirror](config/gplvr.ini#91) in both VR and non-VR modes, similar option offered in some carsets
+
+<img width="2560" height="1440" alt="gplvr" src="https://github.com/user-attachments/assets/5ded2994-f95c-48d3-808c-9cfdf4a93f6e" />
 
 
 ## Why Beta?
