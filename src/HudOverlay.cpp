@@ -129,7 +129,8 @@ void hudProjection(const GlFunctions& gl, int width, int height) {
 
 void drawFlatWidgets(bool mirror) {
     if (g_options.vr) return;
-    static int show = pribludaReadDamageShow();
+    float damageX, damageY, damageSize;
+    int show = pribludaFlatDamage(damageX, damageY, damageSize);
     bool damage = show && damageOverlayFlatReady();
     bool pedals = quickMenuDrivingScreenShown() && pribludaPedalsEnabled();
     if (!mirror && !damage && !pedals && !trackMapReady() && !radarReady() && !proximityReady())
@@ -166,7 +167,7 @@ void drawFlatWidgets(bool mirror) {
     gl.enable(GL_BLEND);
     gl.blendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    if (damage) damageOverlayDrawFlat(gl, width, height, show == 2);
+    if (damage) damageOverlayDrawFlat(gl, width, height, show == 2, damageX, damageY, damageSize);
     if (trackMapReady()) trackMapDrawPanel(gl, width, height);
     if (pedals) drawPedalMeters(gl, width, height);
     if (radarReady()) radarDraw(gl, width, height);

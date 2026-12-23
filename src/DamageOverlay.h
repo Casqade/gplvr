@@ -63,7 +63,8 @@ void damageOverlaySample();
 void damageSimTick();
 
 bool damageOverlayFlatReady();
-void damageOverlayDrawFlat(const GlFunctions& gl, int width, int height, bool full);
+void damageOverlayDrawFlat(const GlFunctions& gl, int width, int height, bool full,
+                           float x, float y, float size);
 
 // The table on the Pribluda panel, top-left corner at (x, y) texels from the panel's top-left, in
 // a font of `fontPixels`. The caller has the panel bound and its GL state saved; this sets its own

@@ -49,8 +49,8 @@ struct WidgetPose {
 WidgetPose pribludaWidgetPose(int element);
 bool pribludaSetWidgetPose(int element, WidgetPose pose);
 
-// Saved damage display for both render paths, independent of pribluda.dll.
-int pribludaReadDamageShow();
+// Flat damage display mode, normalized position and font multiplier.
+int pribludaFlatDamage(float& x, float& y, float& size);
 bool pribludaMapEnabled();
 bool pribludaPedalsEnabled();
 constexpr int kHudWidgetCapacity = 32;

@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 namespace gplvr {
 int g_mapOrientation = 1;
@@ -155,7 +156,9 @@ constexpr int kPanelAspectHeight = 9;
 // Written into gplvr's own folder when it is missing, and by Reset Pribluda layout. The same
 // text as the shipped config/gplvr_pribluda.ini, so a reset gives back the shipped layout; keep
 // the two identical.
-constexpr const char* kDefaultLayout =
+    "; gplvr_pribluda.ini -- HUD layout.\r\n"
+    "; In [gplvr_*], show/X/Y/size control VR. flatShow/flatX/flatY/flatSize control monitors.\r\n"
+    "; Flat X/Y run from 0 to 1. Size ranges from 0.5 to 4. Flat damage size 1 = 2% of screen height.\r\n"
     "; gplvr_pribluda.ini -- HUD layout in VR.\r\n"
     ";\r\n"
     "; X runs from 0 (left) to 1 (right). Y runs from -1 (top) through 0 (middle)\r\n"
@@ -181,20 +184,24 @@ constexpr const char* kDefaultLayout =
     "[dash_rpm]\r\nshow = 1\r\nX =0.5122\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
     "[dash_fuel]\r\nshow = 1\r\nX =0.7959\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
     "[gplvr_damage]\r\n"
-    "; VR and flat (when flatDamageOverlay = 1): show = 0 off, 1 driving effects, 2 full.\r\n"
+    "; show and flatShow = 0 off, 1 driving effects, 2 full.\r\n"
     "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner, size its\r\n"
     "; text against the other widgets', 0.5 to 4.\r\n"
     "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n"
+    "flatShow = 0\r\nflatX =0.01\r\nflatY =0.33\r\nflatSize =0.5\r\n"
     "\r\n[gplvr_pedals]\r\n"
     "; Clutch (blue), brake (red), throttle (green). Size 1 = 13% of the shorter side.\r\n"
     "; White lines show effective pedal travel after driving aids and automatic controls.\r\n"
     "show = 1\r\nX =0.9200\r\nY =0.7800\r\nsize =1.00\r\n"
+    "flatShow = 1\r\nflatX =0.92\r\nflatY =0.78\r\nflatSize =1.00\r\n"
     "\r\n[gplvr_radar]\r\n"
     "; 0 off, 1 automatic, 2 always. Size 1 = 20% of the shorter side. Range in metres (6-30).\r\n"
-    "show = 1\r\nX =0.4400\r\nY =0.7200\r\nsize =1.00\r\nrange =15\r\n"
+    "show = 1\r\nX =0.4400\r\nY =0.7200\r\nsize =1.00\r\n"
+    "flatShow = 1\r\nflatX =0.44\r\nflatY =0.72\r\nflatSize =1.00\r\nrange =15\r\n"
     "\r\n[gplvr_map]\r\n"
     "; X/Y position, size 1 = 30% of the shorter side.\r\n"
     "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n"
+    "flatShow = 1\r\nflatX =0.80\r\nflatY =0.05\r\nflatSize =1.00\r\n"
     "; 0 north-up, 1 heading-up.\r\norientationMode = 1\r\n"
     "; 0 = no opponents or traffic zoom, 1 = markers, 2 = markers with race positions.\r\nshowOpponents = 2\r\n"
     "; -1 adaptive (300-1500 m), 0 full circuit, 1-5000 vertical metres.\r\nscale = 0\r\n";
@@ -444,27 +451,30 @@ Fraction mapFraction(const char* key, double fallback, double low, double high,
 }
 
 void loadNativeWidgets() {
-    int radar = readInt("gplvr_radar", "show");
-    g_layout.radar.show = radar >= 0 && radar <= 2 ? radar : 1;
+    auto load = [](const char* section, Override& widget, double& size, double x, double y,
+                   int defaultShow, int maxShow, double defaultSize = 1.0) {
+        bool vr = g_options.vr;
+        int show = readInt(section, vr ? "show" : "flatShow");
+        widget.show = show >= 0 && show <= maxShow ? show : defaultShow;
+        widget.x = mapFraction(vr ? "X" : "flatX", x, 0, 1, section);
+        widget.y = mapFraction(vr ? "Y" : "flatY", y, vr ? -1 : 0, 1, section);
+        size = mapFraction(vr ? "size" : "flatSize", defaultSize, 0.5, 4, section).value;
+    };
+    if (!g_options.vr) {
+        load("gplvr_damage", g_layout.damage, g_layout.damageSize, 0.01, 0.33, 0, 2, 0.5);
+        g_damageShow = static_cast<unsigned char>(g_layout.damage.show);
+    }
+    load("gplvr_radar", g_layout.radar, g_layout.radarSize, 0.44, 0.72, 1, 2);
     g_radarShow = static_cast<unsigned char>(g_layout.radar.show);
-    g_layout.radar.x = mapFraction("X", 0.44, 0, 1, "gplvr_radar");
-    g_layout.radar.y = mapFraction("Y", 0.72, -1, 1, "gplvr_radar");
-    g_layout.radarSize = mapFraction("size", 1, 0.5, 4, "gplvr_radar").value;
     g_layout.radarRange = mapFraction("range", 15, 6, 30, "gplvr_radar").value;
-    g_layout.pedals.show = readInt("gplvr_pedals", "show") != 0;
+    load("gplvr_pedals", g_layout.pedals, g_layout.pedalSize, 0.92, 0.78, 1, 1);
     g_pedalShow = g_layout.pedals.show;
-    g_layout.pedals.x = mapFraction("X", 0.92, 0, 1, "gplvr_pedals");
-    g_layout.pedals.y = mapFraction("Y", 0.78, -1, 1, "gplvr_pedals");
-    g_layout.pedalSize = mapFraction("size", 1, 0.5, 4, "gplvr_pedals").value;
+    load("gplvr_map", g_layout.circuit, g_layout.mapSize, 0.8, 0.05, 1, 1);
     int opponents = readInt("gplvr_map", "showOpponents");
     savedMapOpponents = g_mapOpponents = opponents >= 0 && opponents <= 2 ? opponents : kMapDefaultOpponents;
     savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientationMode") != 0;
     int zoom = static_cast<int>(mapFraction("scale", 0, -1, kMapMaxZoomMetres).value);
     savedMapZoom = g_mapZoom = zoom == -1 ? kMapAdaptiveZoom : zoom == 0 ? kMapFullZoom : zoom;
-    g_layout.circuit.show = readInt("gplvr_map", "show") != 0;
-    g_layout.circuit.x = mapFraction("X", 0.8, 0, 1);
-    g_layout.circuit.y = mapFraction("Y", 0.05, -1, 1);
-    g_layout.mapSize = mapFraction("size", 1, 0.5, 4).value;
     g_mapShow = g_layout.circuit.show ? 1 : 0;
 }
 
@@ -493,8 +503,8 @@ int panelY(const Fraction& y, int width, int height) {
 
 // Write gplvr_pribluda.ini with the default layout. CREATE_NEW, so an existing file is
 // never overwritten. Returns 0 or the Windows error.
-DWORD writeDefaultLayout() {
-    HANDLE file = CreateFileA(g_layoutPath, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+DWORD writeDefaultLayout(const char* path) {
+    HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return GetLastError();
     DWORD length = static_cast<DWORD>(strlen(kDefaultLayout));
@@ -514,7 +524,7 @@ void loadLayout() {
     pathsOwnFile(g_layoutPath, sizeof(g_layoutPath), kLayoutFile);
 
     if (GetFileAttributesA(g_layoutPath) == INVALID_FILE_ATTRIBUTES) {
-        DWORD error = writeDefaultLayout();
+        DWORD error = writeDefaultLayout(g_layoutPath);
         if (error) {
             logf("pribluda: %s is missing and could not be written (error %lu) -- the "
                  "panel shows pribluda.ini's own layout",
@@ -534,7 +544,8 @@ void loadLayout() {
 
     // The damage table, with its default place when the file predates it. Saving the layout
     // writes the section in.
-    g_layout.damage.show = pribludaReadDamageShow();
+    int damage = readInt("gplvr_damage", "show");
+    g_layout.damage.show = damage >= 0 && damage <= 2 ? damage : 1;
     g_damageShow = static_cast<unsigned char>(g_layout.damage.show);
     g_layout.damage.x = readFraction("gplvr_damage", "X");
     g_layout.damage.y = readFraction("gplvr_damage", "Y");
@@ -1614,16 +1625,25 @@ bool pribludaSaveMapView() {
     return true;
 }
 
-bool pribludaMapEnabled() {
-    if (!g_options.vr && !g_layoutPath[0]) {
-        pathsOwnFile(g_layoutPath, sizeof(g_layoutPath), kLayoutFile);
-        loadNativeWidgets();
+static void ensureFlatLayout() {
+    if (g_options.vr || g_layoutPath[0]) return;
+    pathsOwnFile(g_layoutPath, sizeof(g_layoutPath), kLayoutFile);
+    if (GetFileAttributesA(g_layoutPath) == INVALID_FILE_ATTRIBUTES) {
+        DWORD error = writeDefaultLayout(g_layoutPath);
+        if (error) logf("HUD: could not create %s (error %lu), using flat defaults", g_layoutPath, error);
     }
+    loadNativeWidgets();
+    logf("HUD: flat layout from %s (damage %d, pedals %d, radar %d, map %d)",
+         g_layoutPath, g_damageShow, g_pedalShow, g_radarShow, g_mapShow);
+}
+
+bool pribludaMapEnabled() {
+    ensureFlatLayout();
     return g_mapShow && (!g_options.vr || hudLayer() != 0);
 }
 
 bool pribludaRadarEnabled() {
-    if (!g_layoutPath[0] && !g_options.vr) pribludaMapEnabled();
+    ensureFlatLayout();
     return g_radarShow && (!g_options.vr || hudLayer() != 0);
 }
 
@@ -1642,7 +1662,7 @@ void pribludaRadarBox(int width, int height, int& x, int& y, int& side) {
 }
 
 bool pribludaPedalsEnabled() {
-    if (!g_layoutPath[0] && !g_options.vr) pribludaMapEnabled();
+    ensureFlatLayout();
     return g_pedalShow != 0;
 }
 
@@ -1670,11 +1690,12 @@ void pribludaMapBox(int width, int height, int& x, int& y, int& side) {
     if (y > height - side) y = height - side;
 }
 
-int pribludaReadDamageShow() {
-    char path[MAX_PATH] = {};
-    pathsOwnFile(path, sizeof(path), kLayoutFile);
-    UINT show = GetPrivateProfileIntA("gplvr_damage", "show", 1, path);
-    return show <= 2 ? static_cast<int>(show) : 1;
+int pribludaFlatDamage(float& x, float& y, float& size) {
+    ensureFlatLayout();
+    x = static_cast<float>(g_layout.damage.x.value);
+    y = static_cast<float>(g_layout.damage.y.value);
+    size = static_cast<float>(g_layout.damageSize);
+    return g_damageShow;
 }
 
 void pribludaDrawHud() {
@@ -1963,12 +1984,28 @@ bool pribludaElementShown(int element) {
 
 bool pribludaResetLayout() {
     if (!g_layoutPath[0]) return false;
-    // Deleted rather than overwritten, so loadLayout takes its own CREATE_NEW path and the
-    // file that comes back is exactly the one a fresh install writes -- header, comments and
-    // all -- rather than something this function keeps a second copy of.
-    if (!DeleteFileA(g_layoutPath) && GetLastError() != ERROR_FILE_NOT_FOUND) {
-        logf("pribluda: %s could not be deleted (error %lu) -- the layout is unchanged",
-             g_layoutPath, GetLastError());
+    // Prepare the VR defaults beside the original so a failed reset preserves both layouts.
+    char temp[MAX_PATH] = {};
+    if (_snprintf_s(temp, sizeof(temp), _TRUNCATE, "%s.reset", g_layoutPath) < 0) {
+        logf("pribluda: layout reset path too long");
+        return false;
+    }
+    DWORD error = writeDefaultLayout(temp);
+    if (!error) {
+        for (auto section : {"gplvr_damage", "gplvr_map", "gplvr_radar", "gplvr_pedals"}) {
+            for (auto key : {"flatShow", "flatX", "flatY", "flatSize"}) {
+                char value[64] = {};
+                if (GetPrivateProfileStringA(section, key, "", value, sizeof(value), g_layoutPath) &&
+                    !WritePrivateProfileStringA(section, key, value, temp))
+                    error = ERROR_WRITE_FAULT;
+            }
+        }
+        if (!error && !MoveFileExA(temp, g_layoutPath, MOVEFILE_REPLACE_EXISTING))
+            error = GetLastError();
+        if (error) DeleteFileA(temp);
+    }
+    if (error) {
+        logf("pribluda: layout reset failed (error %lu)", error);
         return false;
     }
     loadLayout();

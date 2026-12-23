@@ -798,13 +798,14 @@ bool damageOverlayDrawPanel(const GlFunctions& gl, int panelWidth, int panelHeig
 }
 
 bool damageOverlayFlatReady() {
-    return g_options.flatDamageOverlay && g_state.live;
+    return g_state.live;
 }
 
-void damageOverlayDrawFlat(const GlFunctions& gl, int width, int height, bool full) {
+void damageOverlayDrawFlat(const GlFunctions& gl, int width, int height, bool full,
+                           float x, float y, float size) {
     State& s = g_state;
     // A fiftieth of the frame's height at size 1: 22 pixels at 1080.
-    int font = static_cast<int>(height * g_options.flatDamageOverlaySize / 50.0f + 0.5f);
+    int font = static_cast<int>(height * size / 50.0f + 0.5f);
     float w = 0.0f;
     float h = 0.0f;
     float left = 0.0f;
@@ -812,8 +813,8 @@ void damageOverlayDrawFlat(const GlFunctions& gl, int width, int height, bool fu
     if (vrTextEnsure(gl, kVrTextOverlay, font) && tableSize(kVrTextOverlay, full, w, h)) {
         // Kept on the frame, so 1, 1 is the bottom-right corner at any size. A line whose left end
         // is off the frame would not be drawn at all: glRasterPos refuses a clipped position.
-        left = g_options.flatDamageOverlayX * width;
-        top = g_options.flatDamageOverlayY * height;
+        left = x * width;
+        top = y * height;
         if (left > width - w) left = width - w;
         if (top > height - h) top = height - h;
         if (left < 0.0f) left = 0.0f;
