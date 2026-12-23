@@ -1,4 +1,6 @@
 #include "MirrorConfig.h"
+#include "IniDefaults.h"
+#include "gplvr_mirrors_ini.h"
 
 #include "Hooks.h"
 #include "DataRebase.h"
@@ -56,18 +58,6 @@ constexpr int       kTeamFolderBytes = 9;
 constexpr int kTeamSlots = 50;
 
 constexpr const char kFileName[] = "gplvr_mirrors.ini";
-constexpr const char kFileHeader[] =
-    "; gplvr_mirrors.ini -- mirror presets, written by gplvr's mirror tweaking mode.\r\n"
-    "; One section per car: [<car-set folder>/<team folder>], lower case, e.g. [cars67/lotus].\r\n"
-    "; In it <mirror>Yaw, <mirror>Pitch and <mirror>FovScale for each mirror -- left, right or centre.\r\n"
-    "; Positive yaw turns that mirror's view toward the car's right, so a symmetric pair has opposite signs.\r\n"
-    "; <mirror>CarOffset moves your car in that mirror, metres along the car, positive forward;\r\n"
-    "; <mirror>CarReflection 0 leaves your car out of it (3D mirrors with your car in them).\r\n"
-    "; The virtual mirror (vrVirtualMirror) is named virtual and has four more values: virtualAhead,\r\n"
-    "; virtualUp and virtualRight place it, metres from your eyes, and virtualWidth sizes it.\r\n"
-    "; To reset a car preset, delete its section.\r\n"
-    "\r\n";
-
 constexpr int kKeyBytes = 40;
 
 // Glasses a car's section can name. More than the 8 panes there can be, because the file may
@@ -275,7 +265,10 @@ uintptr_t folderTable() {
 
 const char* ensurePath() {
     Config& c = g_config;
-    if (!c.path[0]) pathsOwnFile(c.path, sizeof(c.path), kFileName);
+    if (!c.path[0]) {
+        pathsOwnFile(c.path, sizeof(c.path), kFileName);
+        ensureIni(c.path, defaults::gplvr_mirrorsIni);
+    }
     return c.path;
 }
 
@@ -422,17 +415,6 @@ void logResolution(const char* reason) {
          c.perCar ? "per-car" : "no section", aims, reason ? " -- " : "", reason ? reason : "");
 }
 
-// Creates gplvr_mirrors.ini with its comment header when it is not there; an existing file is
-// left alone. WritePrivateProfileString would create it too, without the header.
-void ensureFile(const char* path) {
-    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
-    HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
-                              nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    WriteFile(file, kFileHeader, static_cast<DWORD>(sizeof(kFileHeader) - 1), &written, nullptr);
-    CloseHandle(file);
-}
 
 // Every glass of one set into one section. The count of values that could not be written, with the
 // last error in `error` and how many there were in `total`.
@@ -800,7 +782,7 @@ void mirrorConfigSave() {
     // ONLY THE CAR IN VIEW. An edit never outlives its car being in view, so there is nothing
     // else to write.
     const char* path = ensurePath();
-    ensureFile(path);
+    ensureIni(path, defaults::gplvr_mirrorsIni);
     DWORD error = 0;
     int   total = 0;
     int   failed = writeSet(c.key, c.live, path, error, total);

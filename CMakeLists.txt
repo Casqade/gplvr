@@ -89,6 +89,7 @@ else()
     endif()
 
     # -- the mod itself ----------------------------------------------------------
+    include(cmake/IniDefaults.cmake)
     add_library(gplvr SHARED
         src/dllmain.cpp
         src/AddressSpace.cpp

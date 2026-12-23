@@ -172,9 +172,9 @@ struct Options {
     // the same), the button form `046D:C24F 0 B6 G27 Racing Wheel`, or `none` (or 0) for unbound.
     // A missing line keeps the default here. The VR menu's Controls tab binds them.
     int vrMenuKey = 'M';
-    float vrMenuHold = 0.25f;
-    float vrQuickMenuHold = 0.20f;
-    float vrWidgetDragHold = 0.35f;
+    float vrMenuHold = 0.05f;
+    float vrQuickMenuHold = 0.05f;
+    float vrWidgetDragHold = 0.1f;
 
     // EVERY HOTKEY BELOW (every option ending in Key) except vrRecentreKey, pauseKey and the camera
     // keys is a debug control: the VR menu has what each one toggles. Each poll and swallow reads
@@ -344,10 +344,9 @@ struct Options {
     // glDrawArrays to WORK.
     int profileStallUs = 50;
 
-    // Break `post` of the flat frame line into the scene, GPL's 2D drawing entry point by entry
-    // point and the present, on the CPU and with GPU timestamps, and say whether the frame is
-    // CPU- or GPU-bound (PostProfile.h). Flat mode. Off by default: the GPU timer reads
-    // GL_TIMESTAMP once a frame.
+    // Time pre, scene, post and present to identify CPU or GPU limits in flat mode.
+    // Post runs from scene end to present begin. GPL's 2D calls have individual CPU
+    // timings and a combined GPU span (PostProfile.h).
     bool profilePost = false;
 
     // GlTrace.h: 1 logs the driver's GL_KHR_debug messages, 2 also finishes and logs every step
@@ -796,7 +795,7 @@ struct Options {
     bool flatOffscreenFrame = false;
 
     bool  flatProximity = true;
-    bool  vrProximity = false;
+    bool  vrProximity = true;
     float proximitySize = 1.0f;
     float proximityOpacity = 0.85f;
 

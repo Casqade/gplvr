@@ -1,4 +1,6 @@
 #include "Pribluda.h"
+#include "IniDefaults.h"
+#include "gplvr_pribluda_ini.h"
 
 #include "DamageOverlay.h"
 #include "PedalMeters.h"
@@ -26,14 +28,14 @@
 
 namespace gplvr {
 int g_mapOrientation = 1;
-int g_mapZoom = kMapFullZoom;
+int g_mapZoom = kMapAdaptiveZoom;
 int g_mapOpponents = kMapDefaultOpponents;
-float g_radarBackgroundOpacity = kWidgetBackgroundDefault;
-float g_mapBackgroundOpacity = kWidgetBackgroundDefault;
+float g_radarBackgroundOpacity = kRadarBackgroundDefault;
+float g_mapBackgroundOpacity = kMapBackgroundDefault;
 namespace {
 int savedMapOpponents = kMapDefaultOpponents;
 int savedMapOrientation = 1;
-int savedMapZoom = kMapFullZoom;
+int savedMapZoom = kMapAdaptiveZoom;
 
 // Offsets into pribluda.dll, read out of the IDB. There has only ever been one build of
 // this DLL -- 1.1.2.1, "Jul  3 2010 11:18:21" -- and the build-date string is checked
@@ -155,61 +157,6 @@ constexpr float kPanelFontShare = 9.0f * 2.0f / 2560.0f;
 constexpr int kPanelAspectWidth = 16;
 constexpr int kPanelAspectHeight = 9;
 
-// Written into gplvr's own folder when it is missing, and by Reset Pribluda layout. The same
-// text as the shipped config/gplvr_pribluda.ini, so a reset gives back the shipped layout; keep
-// the two identical.
-constexpr const char* kDefaultLayout =
-    "; gplvr_pribluda.ini -- HUD layout.\r\n"
-    "; In [gplvr_*], show/X/Y/size control VR. flatShow/flatX/flatY/flatSize control monitors.\r\n"
-    "; Flat X/Y run from 0 to 1. Size ranges from 0.5 to 4. Flat damage size 1 = 2% of screen height.\r\n"
-    ";\r\n"
-    "; X runs from 0 (left) to 1 (right). Y runs from -1 (top) through 0 (middle)\r\n"
-    "; to 1 (bottom). Existing positions occupy the lower half of the OpenXR panel.\r\n"
-    "; X and Y place the widget's top-left corner.\r\n"
-    ";\r\n"
-    "; Oil, speed, gear, rpm and fuel each have their own position, size and visibility.\r\n"
-    "; Colours, driver counts and key bindings still come from PRIBLUDA.INI.\r\n"
-    "; `show` is what a widget starts as in VR. Pribluda's hotkeys and the VR menu switch it\r\n"
-    "; from there, and saving the layout keeps what is on. Delete a line to let PRIBLUDA.INI decide.\r\n"
-    "\r\n"
-    "[times]\r\nshow = 1\r\nX =0.3483\r\nY =0.2707\r\n\r\n"
-    "[playerboard]\r\nshow = 1\r\nX =0.7935\r\nY =0.2867\r\n\r\n"
-    "[leaderboard]\r\nshow = 1\r\nX =0.8225\r\nY =0.0555\r\n\r\n"
-    "[trackpositionboard]\r\nshow = 1\r\nX =0.0225\r\nY =0.0681\r\n\r\n"
-    "[tyres]\r\n"
-    "; pribluda's quirk: with show = 0 and showPatch = 1 the patch is drawn at X/Y.\r\n"
-    "show = 1\r\nX =0.4305\r\nY =0.4582\r\nshowPatch = 1\r\npatchX =0.4296\r\npatchY =0.3817\r\n\r\n"
-    "[fps]\r\nshow = 1\r\nX =0.4837\r\nY =0.0000\r\n\r\n"
-    "[dash_oil]\r\nshow = 1\r\nX =0.0288\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
-    "[dash_speed]\r\nshow = 1\r\nX =0.4507\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
-    "[dash_gear]\r\nshow = 1\r\nX =0.4985\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
-    "[dash_rpm]\r\nshow = 1\r\nX =0.5122\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
-    "[dash_fuel]\r\nshow = 1\r\nX =0.7959\r\nY =0.2270\r\nsize =1.00\r\n\r\n"
-    "[gplvr_damage]\r\n"
-    "; show and flatShow = 0 off, 1 driving effects, 2 full.\r\n"
-    "; gplvr's own widget: the player car's damage table. X and Y are its top-left corner, size its\r\n"
-    "; text against the other widgets', 0.5 to 4.\r\n"
-    "show = 1\r\nX =0.0225\r\nY =0.6000\r\nsize =1.50\r\n"
-    "flatShow = 0\r\nflatX =0.01\r\nflatY =0.33\r\nflatSize =0.5\r\n"
-    "\r\n[gplvr_pedals]\r\n"
-    "; Clutch (blue), brake (red), throttle (green). Size 1 = 13% of the shorter side.\r\n"
-    "; White lines show effective pedal travel after driving aids and automatic controls.\r\n"
-    "show = 1\r\nX =0.9200\r\nY =0.7800\r\nsize =1.00\r\n"
-    "flatShow = 1\r\nflatX =0.92\r\nflatY =0.78\r\nflatSize =1.00\r\n"
-    "\r\n[gplvr_radar]\r\n"
-    "; 0 off, 1 automatic, 2 always. Size 1 = 20% of the shorter side. Range in metres (6-30).\r\n"
-    "show = 1\r\nX =0.4400\r\nY =0.7200\r\nsize =1.00\r\n"
-    "; Black disc behind the rings, 0 transparent to 1 opaque.\r\nbackgroundOpacity = 0.45\r\n"
-    "flatShow = 1\r\nflatX =0.44\r\nflatY =0.72\r\nflatSize =1.00\r\nflatBackgroundOpacity = 0.45\r\nrange =15\r\n"
-    "\r\n[gplvr_map]\r\n"
-    "; X/Y position, size 1 = 30% of the shorter side.\r\n"
-    "show = 1\r\nX =0.8000\r\nY =0.0500\r\nsize =1.00\r\n"
-    "; Black square behind the map, 0 transparent to 1 opaque.\r\nbackgroundOpacity = 0.45\r\n"
-    "flatShow = 1\r\nflatX =0.80\r\nflatY =0.05\r\nflatSize =1.00\r\nflatBackgroundOpacity = 0.45\r\n"
-    "; 0 north-up, 1 heading-up.\r\norientationMode = 1\r\n"
-    "; 0 = no opponents or traffic zoom, 1 = markers, 2 = markers with race positions.\r\nshowOpponents = 2\r\n"
-    "; -1 adaptive (300-1500 m), 0 full circuit, 1-5000 vertical metres.\r\nscale = 0\r\n";
-
 // gplvr's own widget on the panel, the damage table (DamageOverlay.h). It is not pribluda's, so it
 // has no field in pribluda's config: its show flag is gplvr's, and its place is where a file
 // written before it existed would not have one, so it gets this one until the layout is saved.
@@ -218,6 +165,8 @@ constexpr int    kPanelMap = -3;
 constexpr int    kPanelPedals = -4;
 constexpr int    kPanelRadar = -5;
 enum DashPart { Oil, Speed, Gear, Rpm, Fuel, DashCount };
+constexpr double kDashDefaultX[DashCount] = {0.0288, 0.4507, 0.4985, 0.5122, 0.7959};
+constexpr double kDashDefaultY = 0.2270;
 constexpr int dashPanel(int part) { return kPanelRadar - 1 - part; }
 constexpr int dashPart(int panel) { return kPanelRadar - 1 - panel; }
 constexpr const char* kDashSections[] = {
@@ -225,8 +174,12 @@ constexpr const char* kDashSections[] = {
 constexpr const char* kDashNames[] = {"oil", "speed", "gear", "rpm", "fuel"};
 unsigned char g_dashShown[DashCount];
 bool g_dashMaster = false;
-constexpr double kDamageDefaultX = 0.0225;
-constexpr double kDamageDefaultY = 0.6000;
+constexpr double kDamageDefaultX = 0.3787;
+constexpr double kDamageDefaultY = 0.7117;
+struct WidgetDefaults { double x, y, size; };
+constexpr WidgetDefaults kRadarVr{0.4098, -0.1578, 1.6}, kRadarFlat{0.44, 0.72, 1};
+constexpr WidgetDefaults kPedalsVr{0.4728, 0.5274, 1.4}, kPedalsFlat{0.75, 0.78, 1};
+constexpr WidgetDefaults kMapVr{0.3834, -0.8772, 1.37}, kMapFlat{0.415, 0.05, 1};
 constexpr double kDamageDefaultSize = 1.5;
 constexpr double kDamageMinSize = 0.5;
 constexpr double kDamageMaxSize = 4.0;
@@ -287,8 +240,8 @@ struct Layout {
     Override radar;
     double   radarSize = 1;
     double   radarRange = 15;
-    float    radarBackground = kWidgetBackgroundDefault;
-    float    mapBackground = kWidgetBackgroundDefault;
+    float    radarBackground = kRadarBackgroundDefault;
+    float    mapBackground = kMapBackgroundDefault;
     double   pedalSize = 1;
     double   mapSize = 1;
     double   damageSize = kDamageDefaultSize;  // its text, in the panel's own text size
@@ -457,34 +410,35 @@ Fraction mapFraction(const char* key, double fallback, double low, double high,
 }
 
 void loadNativeWidgets() {
-    auto load = [](const char* section, Override& widget, double& size, double x, double y,
-                   int defaultShow, int maxShow, double defaultSize = 1.0) {
+    auto load = [](const char* section, Override& widget, double& size, WidgetDefaults layout,
+                   int defaultShow, int maxShow) {
         bool vr = g_options.vr;
         int show = readInt(section, vr ? "show" : "flatShow");
         widget.show = show >= 0 && show <= maxShow ? show : defaultShow;
-        widget.x = mapFraction(vr ? "X" : "flatX", x, 0, 1, section);
-        widget.y = mapFraction(vr ? "Y" : "flatY", y, vr ? -1 : 0, 1, section);
-        size = mapFraction(vr ? "size" : "flatSize", defaultSize, 0.5, 4, section).value;
+        widget.x = mapFraction(vr ? "X" : "flatX", layout.x, 0, 1, section);
+        widget.y = mapFraction(vr ? "Y" : "flatY", layout.y, vr ? -1 : 0, 1, section);
+        size = mapFraction(vr ? "size" : "flatSize", layout.size, 0.5, 4, section).value;
     };
     if (!g_options.vr) {
-        load("gplvr_damage", g_layout.damage, g_layout.damageSize, 0.01, 0.33, 0, 2, 0.5);
+        load("gplvr_damage", g_layout.damage, g_layout.damageSize, {0.01, 0.33, 0.5}, 0, 2);
         g_damageShow = static_cast<unsigned char>(g_layout.damage.show);
     }
-    load("gplvr_radar", g_layout.radar, g_layout.radarSize, 0.44, 0.72, 1, 2);
+    load("gplvr_radar", g_layout.radar, g_layout.radarSize, g_options.vr ? kRadarVr : kRadarFlat, 1, 2);
     g_radarShow = static_cast<unsigned char>(g_layout.radar.show);
     g_layout.radarRange = mapFraction("range", 15, 6, 30, "gplvr_radar").value;
-    load("gplvr_pedals", g_layout.pedals, g_layout.pedalSize, 0.92, 0.78, 1, 1);
+    load("gplvr_pedals", g_layout.pedals, g_layout.pedalSize, g_options.vr ? kPedalsVr : kPedalsFlat, 1, 1);
     g_pedalShow = static_cast<unsigned char>(g_layout.pedals.show);
-    load("gplvr_map", g_layout.circuit, g_layout.mapSize, 0.8, 0.05, 1, 1);
+    load("gplvr_map", g_layout.circuit, g_layout.mapSize, g_options.vr ? kMapVr : kMapFlat, 1, 1);
     auto opacityKey = g_options.vr ? "backgroundOpacity" : "flatBackgroundOpacity";
     g_radarBackgroundOpacity = g_layout.radarBackground =
-        static_cast<float>(mapFraction(opacityKey, kWidgetBackgroundDefault, 0, 1, "gplvr_radar").value);
+        static_cast<float>(mapFraction(opacityKey, g_options.vr ? kRadarBackgroundDefault : 0.45,
+                                       0, 1, "gplvr_radar").value);
     g_mapBackgroundOpacity = g_layout.mapBackground =
-        static_cast<float>(mapFraction(opacityKey, kWidgetBackgroundDefault, 0, 1).value);
+        static_cast<float>(mapFraction(opacityKey, kMapBackgroundDefault, 0, 1).value);
     int opponents = readInt("gplvr_map", "showOpponents");
     savedMapOpponents = g_mapOpponents = opponents >= 0 && opponents <= 2 ? opponents : kMapDefaultOpponents;
     savedMapOrientation = g_mapOrientation = readInt("gplvr_map", "orientationMode") != 0;
-    int zoom = static_cast<int>(mapFraction("scale", 0, -1, kMapMaxZoomMetres).value);
+    int zoom = static_cast<int>(mapFraction("scale", -1, -1, kMapMaxZoomMetres).value);
     savedMapZoom = g_mapZoom = zoom == -1 ? kMapAdaptiveZoom : zoom == 0 ? kMapFullZoom : zoom;
     g_mapShow = g_layout.circuit.show ? 1 : 0;
 }
@@ -512,19 +466,8 @@ int panelY(const Fraction& y, int width, int height) {
     return extra + toPixels(y, height - extra);
 }
 
-// Write gplvr_pribluda.ini with the default layout. CREATE_NEW, so an existing file is
-// never overwritten. Returns 0 or the Windows error.
 DWORD writeDefaultLayout(const char* path) {
-    HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return GetLastError();
-    DWORD length = static_cast<DWORD>(strlen(kDefaultLayout));
-    DWORD written = 0;
-    BOOL ok = WriteFile(file, kDefaultLayout, length, &written, nullptr);
-    DWORD error = ok ? 0 : GetLastError();
-    CloseHandle(file);
-    if (!error && written != length) error = ERROR_WRITE_FAULT;
-    return error;
+    return createIni(path, defaults::gplvr_pribludaIni);
 }
 
 void loadWidgetPoses();
@@ -945,9 +888,9 @@ void loadDash(int advance) {
     auto x = readFraction("dash", "X");
     auto y = readFraction("dash", "Y");
     auto span = readFraction("dash", "width");
-    if (!x.set) x = {true, legacy ? 0 : 0.029};
-    if (!y.set) y = {true, legacy ? 0 : 0.227};
-    if (!span.set) span = {true, legacy ? 1 : 0.95};
+    if (!x.set) x = {true, 0};
+    if (!y.set) y = {true, 0};
+    if (!span.set) span = {true, 1};
     int width = toPixels(span, kHudLayoutWidth);
     if (width < 1) width = 1;
     for (int i = 0; i < DashCount; ++i) {
@@ -956,6 +899,8 @@ void loadDash(int advance) {
         d.show = (d.show == kUnset ? show : d.show) != 0;
         d.x = readFraction(kDashSections[i], "X");
         d.y = readFraction(kDashSections[i], "Y");
+        if (!legacy && !d.x.set) d.x = {true, kDashDefaultX[i]};
+        if (!legacy && !d.y.set) d.y = {true, kDashDefaultY};
         if (!d.x.set) {
             int left = toPixels(x, kHudLayoutWidth) + dashLeft(i, width, advance);
             d.x = {true, static_cast<double>(left) / kHudLayoutWidth};
@@ -2125,17 +2070,19 @@ bool pribludaElementFilePosition(int element, float& x, float& y) {
         if (!fileX.set) fileX = {true, kDamageDefaultX};
         if (!fileY.set) fileY = {true, kDamageDefaultY};
     } else if (panel == kPanelMap) {
-        fileX = mapFraction("X", 0.8, 0, 1);
-        fileY = mapFraction("Y", 0.05, -1, 1);
+        fileX = mapFraction("X", kMapVr.x, 0, 1);
+        fileY = mapFraction("Y", kMapVr.y, -1, 1);
     } else if (panel == kPanelPedals) {
-        fileX = mapFraction("X", 0.92, 0, 1, "gplvr_pedals");
-        fileY = mapFraction("Y", 0.78, -1, 1, "gplvr_pedals");
+        fileX = mapFraction("X", kPedalsVr.x, 0, 1, "gplvr_pedals");
+        fileY = mapFraction("Y", kPedalsVr.y, -1, 1, "gplvr_pedals");
     } else if (panel == kPanelRadar) {
-        fileX = mapFraction("X", 0.44, 0, 1, "gplvr_radar");
-        fileY = mapFraction("Y", 0.72, -1, 1, "gplvr_radar");
+        fileX = mapFraction("X", kRadarVr.x, 0, 1, "gplvr_radar");
+        fileY = mapFraction("Y", kRadarVr.y, -1, 1, "gplvr_radar");
     } else if (dashPart(panel) >= 0) {
         fileX = readFraction(kDashSections[dashPart(panel)], "X");
         fileY = readFraction(kDashSections[dashPart(panel)], "Y");
+        if (!fileX.set) fileX = {true, kDashDefaultX[dashPart(panel)]};
+        if (!fileY.set) fileY = {true, kDashDefaultY};
     } else {
         fileX = readFraction(kPanels[panel].section, kPanels[panel].xKey);
         fileY = readFraction(kPanels[panel].section, kPanels[panel].yKey);
@@ -2154,16 +2101,16 @@ bool pribludaElementReset(int element) {
     bool moved = pribludaElementSetPosition(element, x, y);
     if (pribludaElementIsRadar(element))
         return pribludaElementSetTextSize(element, static_cast<float>(
-                   mapFraction("size", 1, 0.5, 4, "gplvr_radar").value)) || moved;
+                   mapFraction("size", kRadarVr.size, 0.5, 4, "gplvr_radar").value)) || moved;
     if (kElements[element].panel == kPanelPedals)
         return pribludaElementSetTextSize(element, static_cast<float>(
-                   mapFraction("size", 1, 0.5, 4, "gplvr_pedals").value)) || moved;
+                   mapFraction("size", kPedalsVr.size, 0.5, 4, "gplvr_pedals").value)) || moved;
     int part = dashPart(kElements[element].panel);
     if (part >= 0)
         return pribludaElementSetTextSize(element, static_cast<float>(dashScale(part))) || moved;
     if (kElements[element].panel == kPanelMap)
         return pribludaElementSetTextSize(element, static_cast<float>(
-                   mapFraction("size", 1, 0.5, 4).value)) || moved;
+                   mapFraction("size", kMapVr.size, 0.5, 4).value)) || moved;
     bool sized = pribludaElementTextSize(element) >= 0.0f &&
                  pribludaElementSetTextSize(element, static_cast<float>(readDamageSize()));
     return moved || sized;

@@ -1,4 +1,6 @@
 #include "Hooks.h"
+#include "IniDefaults.h"
+#include "gplvr_ini.h"
 
 #include "fast_text/FastText.h"
 #include "baked_gpl/BakedPass.h"
@@ -2628,6 +2630,8 @@ void loadOptions(const char* fileName) {
     if (!pathsOwnFile(path, sizeof(path), fileName))
         logf("options: %s%s does not fit in a path, so EVERY option below is its default",
              pathsOwnDirectory(), fileName);
+    else
+        ensureIni(path, defaults::gplvrIni);
 
     // Floats have to come back as text; GetPrivateProfileInt cannot represent them.
     // Declared up here because the float options are no longer all in one block at
@@ -2956,7 +2960,7 @@ void loadOptions(const char* fileName) {
     g_options.flatOffscreenFrame =
         GetPrivateProfileIntA("gplvr", "flatOffscreenFrame", 0, path) != 0;
     g_options.flatProximity = GetPrivateProfileIntA("gplvr", "flatProximity", 1, path) != 0;
-    g_options.vrProximity = GetPrivateProfileIntA("gplvr", "vrProximity", 0, path) != 0;
+    g_options.vrProximity = GetPrivateProfileIntA("gplvr", "vrProximity", 1, path) != 0;
     GetPrivateProfileStringA("gplvr", "proximitySize", "1.0", text, sizeof(text), path);
     g_options.proximitySize = std::fmin(3.0f, std::fmax(0.5f, static_cast<float>(atof(text))));
     GetPrivateProfileStringA("gplvr", "proximityOpacity", "0.85", text, sizeof(text), path);
@@ -2997,9 +3001,9 @@ void loadOptions(const char* fileName) {
         float value = static_cast<float>(atof(text));
         return value >= 0 && value <= 1 ? value : static_cast<float>(atof(fallback));
     };
-    g_options.vrMenuHold = readHold("vrMenuHold", "0.25");
-    g_options.vrQuickMenuHold = readHold("vrQuickMenuHold", "0.20");
-    g_options.vrWidgetDragHold = readHold("vrWidgetDragHold", "0.35");
+    g_options.vrMenuHold = readHold("vrMenuHold", "0.05");
+    g_options.vrQuickMenuHold = readHold("vrQuickMenuHold", "0.05");
+    g_options.vrWidgetDragHold = readHold("vrWidgetDragHold", "0.1");
     logf("vr input: hold seconds menu %.2f, quick actions %.2f, widget drag %.2f",
          g_options.vrMenuHold, g_options.vrQuickMenuHold, g_options.vrWidgetDragHold);
     vrMenuKeysLoadOptions(path);
@@ -3121,7 +3125,7 @@ void loadOptions(const char* fileName) {
                "rest, tested against that depth"
              : "gplvr's renderer, and a red square marking every rectangle it drew");
     logf("options: profilePost=%d (%s)", g_options.profilePost ? 1 : 0,
-         g_options.profilePost ? "post is split into roglv2's flushes and the rest, CPU and GPU"
+         g_options.profilePost ? "CPU and GPU frame timings with separate GPL 2D drawing times"
                                : "post is one number");
     logf("options: glTrace=%d (%s)", g_options.glTrace,
          g_options.glTrace == 0   ? "off"

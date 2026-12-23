@@ -1,4 +1,6 @@
 #include "CameraConfig.h"
+#include "IniDefaults.h"
+#include "gplvr_camera_ini.h"
 
 #include "Hooks.h"
 #include "Log.h"
@@ -20,14 +22,6 @@ constexpr const char kFlatFileName[] = "gplvr_camera_flat.ini";
 constexpr const char kFlatHeader[] =
     "; Flat cockpit positions in metres, one section per car, e.g. [cars67/lotus].\r\n"
     "; fovOffset adds horizontal degrees after widescreen correction. Delete a section to reset.\r\n\r\n";
-constexpr const char kFileHeader[] =
-    "; gplvr_camera.ini -- cockpit camera positions, written by gplvr's camera position mode.\r\n"
-    "; One section per car: [<car-set folder>/<team folder>], lower case, e.g. [cars67/lotus].\r\n"
-    "; In it right, up and forward: metres the driver's eyes are moved from where GPL puts them,\r\n"
-    "; along the car's own axes; and scale: vrWorldScale for this car, multiplied into it (above\r\n"
-    "; 1 the cockpit looks bigger). To reset a car, delete its section.\r\n"
-    "\r\n";
-
 constexpr int kKeyBytes = 40;
 constexpr int kCarSetBytes = 24;
 
@@ -69,7 +63,10 @@ void setDefaults(float value[kCameraDirections]) {
 
 const char* ensurePath() {
     Config& c = g_config;
-    if (!c.path[0]) pathsOwnFile(c.path, sizeof(c.path), g_options.vr ? kFileName : kFlatFileName);
+    if (!c.path[0]) {
+        pathsOwnFile(c.path, sizeof(c.path), g_options.vr ? kFileName : kFlatFileName);
+        if (g_options.vr) ensureIni(c.path, defaults::gplvr_cameraIni);
+    }
     return c.path;
 }
 
@@ -115,17 +112,6 @@ void loadKey() {
     std::memcpy(c.live, c.file, sizeof(c.live));
 }
 
-// Create the active mode's file with its comment header.
-void ensureFile(const char* path) {
-    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) return;
-    HANDLE file = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
-                              nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;
-    DWORD written = 0;
-    const char* header = g_options.vr ? kFileHeader : kFlatHeader;
-    WriteFile(file, header, static_cast<DWORD>(std::strlen(header)), &written, nullptr);
-    CloseHandle(file);
-}
 
 }  // namespace
 
@@ -335,7 +321,7 @@ void cameraConfigSave() {
         return;
     }
     const char* path = ensurePath();
-    ensureFile(path);
+    ensureIni(path, g_options.vr ? defaults::gplvr_cameraIni : kFlatHeader);
     int   failed = 0;
     DWORD error = 0;
     if (!g_options.vr) {

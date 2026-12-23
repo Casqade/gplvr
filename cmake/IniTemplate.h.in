@@ -1,0 +1,7 @@
+#pragma once
+
+// Generated from config/@name@.ini.
+namespace gplvr::defaults {
+inline constexpr char @name@Ini[] =
+    "@content@";
+}

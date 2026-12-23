@@ -1994,12 +1994,12 @@ void resetRow(int row) {
         int value = 0;
         if (item.intValue == &g_mapOrientation) setRowInt(item, 1);
         else if (item.intValue == &g_mapOpponents) setRowInt(item, kMapDefaultOpponents);
-        else if (item.intValue == &g_mapZoom) setRowInt(item, kMapFullZoom);
+        else if (item.intValue == &g_mapZoom) setRowInt(item, kMapAdaptiveZoom);
         else if (defaultOf(item.intValue, value)) setRowInt(item, value);
     } else if (item.floatValue) {
         float value = 0.0f;
-        if (item.floatValue == &g_mapBackgroundOpacity || item.floatValue == &g_radarBackgroundOpacity)
-            value = kWidgetBackgroundDefault;
+        if (item.floatValue == &g_mapBackgroundOpacity) value = kMapBackgroundDefault;
+        else if (item.floatValue == &g_radarBackgroundOpacity) value = kRadarBackgroundDefault;
         else if (!defaultOf(item.floatValue, value)) return;
         if (value != *item.floatValue) {
             *item.floatValue = value;
